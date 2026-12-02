@@ -61,7 +61,7 @@ class DocumentOutline {
 
     this.el = surface.root.createDiv({
       cls: 'fe-rich-outline',
-      attr: { role: 'navigation', 'aria-label': t('文档目录', 'Document outline') },
+      attr: { role: 'navigation' },
     });
     this.rail = this.el.createDiv({
       cls: 'fe-rich-outline-rail',
