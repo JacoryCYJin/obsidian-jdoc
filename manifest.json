@@ -1,0 +1,10 @@
+{
+  "id": "jdoc",
+  "name": "JDoc",
+  "version": "1.0.0",
+  "minAppVersion": "1.5.0",
+  "description": "Feishu-style rich document editor, floating outline, and wiki tree for Obsidian.",
+  "author": "JacoryCYJin",
+  "authorUrl": "https://github.com/JacoryCYJin",
+  "isDesktopOnly": true
+}

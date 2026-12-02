@@ -1,0 +1,12 @@
+const assert = require('node:assert/strict');
+const Module = require('node:module');
+const originalLoad = Module._load;
+Module._load = function(request, parent, main) { if (request === 'obsidian') return { setIcon() {} }; return originalLoad.call(this, request, parent, main); };
+const { fitImageWidth } = require('../src/visual-editor/media');
+Module._load = originalLoad;
+assert.equal(fitImageWidth(1988, 500), 500);
+assert.equal(fitImageWidth(1982, 500), 500);
+assert.equal(fitImageWidth(376, 500), 376);
+assert.equal(fitImageWidth(null, 500), null);
+assert.equal(fitImageWidth(1988, 0), 1988);
+console.log('PASS oversized image widths clamp to the current column without changing source widths');
