@@ -18,6 +18,7 @@ const { registerReminders, localDay } = require("./reminders");
 const { decorateCallouts } = require("./callouts/icons");
 const { registerVisualEditor } = require("./visual-editor");
 const { registerJDocTree } = require("./tree/view");
+const { t } = require("./i18n");
 
 const COLORS = {
   "light-gray": "#f2f3f5",
@@ -35,7 +36,15 @@ const COLORS = {
 class JDoc extends Plugin {
   async onload() {
     const stored = (await this.loadData()) || {};
-    this.data = { widths: {}, inlineCodeColor: "#d83931", docIcon: "file-text", ...stored };
+    this.data = {
+      widths: {},
+      inlineCodeColor: "#d83931",
+      docIcon: "file-text",
+      autoOpenTree: true,
+      defaultOutlinePinned: true,
+      treeHidden: ["assets"],
+      ...stored,
+    };
     this.applyInlineCodeColor();
     this.applyDocIcon();
     this.register(() => {
@@ -50,9 +59,9 @@ class JDoc extends Plugin {
     this.commands = this.buildCommands();
     this.renderers = new Map();
 
-    this.addCommand({ id: "insert", name: "插入内容", editorCallback: editor => this.showMenu(editor) });
-    this.addCommand({ id: "table-grid", name: "编辑表格网格", editorCallback: editor => new GridEditor(this.app, editor, tableAt(editor)).open() });
-    this.addCommand({ id: "import", name: "导入飞书 Markdown", editorCallback: (editor, view) => this.openImport(editor, view.file) });
+    this.addCommand({ id: "insert", name: t("插入内容", "Insert block"), editorCallback: editor => this.showMenu(editor) });
+    this.addCommand({ id: "table-grid", name: t("编辑表格网格", "Edit table grid"), editorCallback: editor => new GridEditor(this.app, editor, tableAt(editor)).open() });
+    this.addCommand({ id: "import", name: t("导入飞书 Markdown", "Import Feishu Markdown"), editorCallback: (editor, view) => this.openImport(editor, view.file) });
     this.addSettingTab(new JDocSettings(this.app, this));
 
     registerTableMenu(this);
@@ -524,26 +533,58 @@ class JDocSettings extends require("obsidian").PluginSettingTab {
   display() {
     const element = this.containerEl;
     element.empty();
-    new Setting(element).setName("模板文件夹").setDesc("输入库内存放 Markdown 模板的文件夹路径。")
-      .addText(control => control.setPlaceholder("模板").setValue(this.plugin.data.templatesFolder || "")
+    new Setting(element)
+      .setName(t("启动时自动打开目录树", "Auto-open wiki tree on startup"))
+      .setDesc(t("启用后，在 Obsidian 启动或重载时自动在左侧栏打开目录树。", "Automatically open the wiki tree in the left sidebar when Obsidian starts."))
+      .addToggle(toggle => toggle.setValue(this.plugin.data.autoOpenTree !== false)
+        .onChange(async value => {
+          this.plugin.data.autoOpenTree = value;
+          await this.plugin.saveData(this.plugin.data);
+        }));
+    new Setting(element)
+      .setName(t("目录树隐藏文件夹", "Hidden folders in tree"))
+      .setDesc(t("根目录中默认隐藏的文件夹名称，多个用英文逗号分隔。", "Comma-separated root folder names hidden in the wiki tree."))
+      .addText(control => control.setPlaceholder("assets")
+        .setValue((Array.isArray(this.plugin.data.treeHidden) ? this.plugin.data.treeHidden : ["assets"]).join(", "))
+        .onChange(async value => {
+          this.plugin.data.treeHidden = value.split(",").map(s => s.trim()).filter(Boolean);
+          await this.plugin.saveData(this.plugin.data);
+          for (const leaf of this.app.workspace.getLeavesOfType("jdoc-tree")) leaf.view?.render?.();
+        }));
+    new Setting(element)
+      .setName(t("文档目录默认常开", "Pin document outline by default"))
+      .setDesc(t("未手动切换时，较宽页面下文档左上角目录默认保持常开状态。", "Keep the document outline pinned on wide panes unless toggled otherwise."))
+      .addToggle(toggle => toggle.setValue(this.plugin.data.defaultOutlinePinned !== false)
+        .onChange(async value => {
+          this.plugin.data.defaultOutlinePinned = value;
+          await this.plugin.saveData(this.plugin.data);
+        }));
+    new Setting(element)
+      .setName(t("模板文件夹", "Template folder"))
+      .setDesc(t("输入库内存放 Markdown 模板的文件夹路径。", "Folder path containing Markdown templates in your vault."))
+      .addText(control => control.setPlaceholder(t("模板", "Templates")).setValue(this.plugin.data.templatesFolder || "")
         .onChange(async value => {
           this.plugin.data.templatesFolder = value;
           await this.plugin.saveData(this.plugin.data);
         }));
-    new Setting(element).setName("行内代码默认颜色").setDesc("未单独设置文字颜色时，行内代码的默认显示颜色（默认红色 #d83931）。")
+    new Setting(element)
+      .setName(t("行内代码默认颜色", "Default inline code color"))
+      .setDesc(t("未单独设置文字颜色时，行内代码的默认显示颜色（默认红色 #d83931）。", "Default text color for inline code when no custom color is set (default #d83931)."))
       .addColorPicker(picker => picker.setValue(/^#[0-9a-f]{6}$/i.test(this.plugin.data.inlineCodeColor || "") ? this.plugin.data.inlineCodeColor : "#d83931")
         .onChange(async value => {
           this.plugin.data.inlineCodeColor = value;
           this.plugin.applyInlineCodeColor();
           await this.plugin.saveData(this.plugin.data);
         }))
-      .addExtraButton(button => button.setIcon("rotate-ccw").setTooltip("恢复默认红色").onClick(async () => {
+      .addExtraButton(button => button.setIcon("rotate-ccw").setTooltip(t("恢复默认红色", "Reset to default")).onClick(async () => {
         this.plugin.data.inlineCodeColor = "#d83931";
         this.plugin.applyInlineCodeColor();
         await this.plugin.saveData(this.plugin.data);
         this.display();
       }));
-    new Setting(element).setName("图片和附件").setDesc("保存到 assets/笔记目录/笔记名/。");
+    new Setting(element)
+      .setName(t("图片和附件", "Images and attachments"))
+      .setDesc(t("保存到 assets/笔记目录/笔记名/。", "Saved under assets/<note-folder>/<note-name>/."));
   }
 }
 

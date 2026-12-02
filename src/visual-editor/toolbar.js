@@ -1,4 +1,5 @@
 const { Menu, Modal, Setting, setIcon } = require('obsidian');
+const { t, formatShortcut } = require('../i18n');
 
 const TEXT_COLORS = [
   ['默认', null],
@@ -206,9 +207,10 @@ function openTextColorPopover(editor, anchorOrEvent) {
 }
 
 function createColorButton(parent, editor) {
+  const colorTitle = `${t('字体与背景颜色', 'Text & highlight color')} (${formatShortcut('⌘⇧H', 'Ctrl+Shift+H')})`;
   const button = parent.createEl('button', {
     cls: 'fe-rich-tool fe-rich-color-trigger clickable-icon',
-    attr: { type: 'button', 'aria-label': '字体与背景颜色 (⌘⇧H)', title: '字体与背景颜色 (⌘⇧H)' },
+    attr: { type: 'button', 'aria-label': colorTitle, title: colorTitle },
   });
   const letter = button.createSpan({ cls: 'fe-rich-color-trigger-letter', text: 'A' });
   const arrow = button.createSpan({ cls: 'fe-rich-color-trigger-arrow' });
@@ -239,19 +241,19 @@ function alignmentMenu(editor, event) {
 function buildToolbar(surface, parent, floating = false) {
   const editor = surface.editor, active = [];
   if (!floating) return () => {};
-  control(parent, '正文与标题', 'type', event => showFormatMenu(editor, event));
-  control(parent, '缩进与对齐', 'align-left', event => alignmentMenu(editor, event));
+  control(parent, t('正文与标题', 'Text & headings'), 'type', event => showFormatMenu(editor, event));
+  control(parent, t('缩进与对齐', 'Indent & alignment'), 'align-left', event => alignmentMenu(editor, event));
   for (const [label, icon, command, type] of [
-    ['加粗 (⌘B)', 'bold', 'toggleBold', 'bold'],
-    ['删除线 (⌘⇧X)', 'strikethrough', 'toggleStrike', 'strike'],
-    ['斜体 (⌘I)', 'italic', 'toggleItalic', 'italic'],
-    ['下划线 (⌘U)', 'underline', 'toggleUnderline', 'underline'],
+    [`${t('加粗', 'Bold')} (${formatShortcut('⌘B', 'Ctrl+B')})`, 'bold', 'toggleBold', 'bold'],
+    [`${t('删除线', 'Strikethrough')} (${formatShortcut('⌘⇧X', 'Ctrl+Shift+X')})`, 'strikethrough', 'toggleStrike', 'strike'],
+    [`${t('斜体', 'Italic')} (${formatShortcut('⌘I', 'Ctrl+I')})`, 'italic', 'toggleItalic', 'italic'],
+    [`${t('下划线', 'Underline')} (${formatShortcut('⌘U', 'Ctrl+U')})`, 'underline', 'toggleUnderline', 'underline'],
   ]) {
     const button = control(parent, label, icon, () => editor.chain().focus()[command]().run());
     active.push({ button, type });
   }
-  control(parent, '插入或编辑链接 (⌘K)', 'link', () => surface.editLink());
-  const codeButton = control(parent, '行内代码 (⌘E)', 'code', () => editor.chain().focus().toggleCode().run());
+  control(parent, `${t('插入或编辑链接', 'Insert or edit link')} (${formatShortcut('⌘K', 'Ctrl+K')})`, 'link', () => surface.editLink());
+  const codeButton = control(parent, `${t('行内代码', 'Inline code')} (${formatShortcut('⌘E', 'Ctrl+E')})`, 'code', () => editor.chain().focus().toggleCode().run());
   active.push({ button: codeButton, type: 'code' });
   const colorControl = createColorButton(parent, editor);
   return () => {

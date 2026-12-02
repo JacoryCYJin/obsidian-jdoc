@@ -2,6 +2,7 @@ const { ItemView, Menu, Notice, setIcon } = require("obsidian");
 const { buildTreeNodes, findNodeById, ancestorIdsForFile } = require("./model");
 const { moveNode, createChildItem, renameTreeNode, deleteTreeNode, convertFolderToWikiDoc } = require("./operations");
 const { createSvgElement } = require("../visual-editor/svg");
+const { t } = require("../i18n");
 
 const TREE_VIEW_TYPE = "jdoc-tree";
 const DRAG_MIME = "text/jdoc-tree-node";
@@ -243,27 +244,27 @@ class JDocTreeView extends ItemView {
     const menu = new Menu();
     if (this.mode === "wiki") {
       if (node.kind === "folder") {
-        menu.addItem(item => item.setTitle("转为文稿节点").setIcon("file-pen-line").onClick(async () => {
+        menu.addItem(item => item.setTitle(t("转为文稿节点", "Convert to folder note")).setIcon("file-pen-line").onClick(async () => {
           const created = await convertFolderToWikiDoc(this.app, this.plugin, node);
           this.render();
           if (created) await this.app.workspace.getLeaf(false).openFile(created);
         }));
       }
-      menu.addItem(item => item.setTitle("新建子文档").setIcon("file-plus").onClick(() => this.handleCreateChild(node, "md")));
-      menu.addItem(item => item.setTitle("新建子多维表格").setIcon("table-2").onClick(() => this.handleCreateChild(node, "jbase")));
+      menu.addItem(item => item.setTitle(t("新建子文档", "New child document")).setIcon("file-plus").onClick(() => this.handleCreateChild(node, "md")));
+      menu.addItem(item => item.setTitle(t("新建子多维表格", "New child database")).setIcon("table-2").onClick(() => this.handleCreateChild(node, "jbase")));
       menu.addSeparator();
     } else if (node.folder) {
-      menu.addItem(item => item.setTitle("新建文档").setIcon("file-plus").onClick(() => this.handleCreateChild(node, "md")));
-      menu.addItem(item => item.setTitle("新建多维表格").setIcon("table-2").onClick(() => this.handleCreateChild(node, "jbase")));
+      menu.addItem(item => item.setTitle(t("新建文档", "New document")).setIcon("file-plus").onClick(() => this.handleCreateChild(node, "md")));
+      menu.addItem(item => item.setTitle(t("新建多维表格", "New database")).setIcon("table-2").onClick(() => this.handleCreateChild(node, "jbase")));
       menu.addSeparator();
     }
     const pinned = this.isPinned(node);
-    menu.addItem(item => item.setTitle(pinned ? "取消标记" : "标记").setIcon(pinned ? "pin-off" : "pin").onClick(() => this.togglePin(node)));
+    menu.addItem(item => item.setTitle(pinned ? t("取消标记", "Unpin") : t("标记", "Pin")).setIcon(pinned ? "pin-off" : "pin").onClick(() => this.togglePin(node)));
     if (node.file?.path || node.folder?.path) {
-      menu.addItem(item => item.setTitle("在访达中显示").setIcon("folder-open").onClick(() => this.revealNodeInFolder(node)));
+      menu.addItem(item => item.setTitle(t("在访达中显示", "Reveal in system explorer")).setIcon("folder-open").onClick(() => this.revealNodeInFolder(node)));
     }
-    menu.addItem(item => item.setTitle("重命名").setIcon("pencil").onClick(() => this.startInlineRename(node, rowEl)));
-    menu.addItem(item => item.setTitle("删除").setIcon("trash-2").onClick(() => void deleteTreeNode(this.app, node)));
+    menu.addItem(item => item.setTitle(t("重命名", "Rename")).setIcon("pencil").onClick(() => this.startInlineRename(node, rowEl)));
+    menu.addItem(item => item.setTitle(t("删除", "Delete")).setIcon("trash-2").onClick(() => void deleteTreeNode(this.app, node)));
     menu.showAtMouseEvent(event);
   }
 
@@ -444,9 +445,9 @@ function registerJDocTree(plugin) {
     return leaf;
   };
   plugin.activateTreeView = activate;
-  plugin.addCommand({ id: "open-tree", name: "打开 JDoc 目录树", callback: () => void activate() });
+  plugin.addCommand({ id: "open-tree", name: t("打开目录树", "Open wiki tree"), callback: () => void activate() });
   plugin.app.workspace.onLayoutReady(() => {
-    if (!plugin.app.workspace.getLeavesOfType(TREE_VIEW_TYPE).length) {
+    if (plugin.data?.autoOpenTree !== false && !plugin.app.workspace.getLeavesOfType(TREE_VIEW_TYPE).length) {
       void activate();
     }
   });

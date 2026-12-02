@@ -1,16 +1,17 @@
 const { FOLD_KEY } = require('./heading-fold');
 const { createSvgElement } = require('./svg');
+const { t } = require('../i18n');
 
 const STORAGE_KEY = 'jdoc:outline-pinned';
 const PIN_MIN_WIDTH = 1080;
 
-function loadPinnedPref(app) {
+function loadPinnedPref(app, defaultPinned = true) {
   try {
     const raw = app?.loadLocalStorage?.(STORAGE_KEY);
     if (raw === '0' || raw === 'false' || raw === false) return false;
     if (raw === '1' || raw === 'true' || raw === true) return true;
   } catch { /* Ignore storage access errors. */ }
-  return true;
+  return defaultPinned !== false;
 }
 
 function savePinnedPref(app, pinned) {
@@ -46,7 +47,7 @@ function extractVisibleHeadings(doc, hiddenRanges = []) {
 class DocumentOutline {
   constructor(surface) {
     this.surface = surface;
-    this.userPinned = loadPinnedPref(surface.app);
+    this.userPinned = loadPinnedPref(surface.app, surface.plugin?.data?.defaultOutlinePinned);
     this.tooNarrow = false;
     this.effectivePinned = this.userPinned;
     this.hoverOpen = false;
@@ -60,11 +61,11 @@ class DocumentOutline {
 
     this.el = surface.root.createDiv({
       cls: 'fe-rich-outline',
-      attr: { role: 'navigation', 'aria-label': '文档目录' },
+      attr: { role: 'navigation', 'aria-label': t('文档目录', 'Document outline') },
     });
     this.rail = this.el.createDiv({
       cls: 'fe-rich-outline-rail',
-      attr: { 'aria-label': '展开文档目录' },
+      attr: { 'aria-label': t('展开文档目录', 'Expand document outline') },
     });
     for (const widthCls of ['is-w1', 'is-w2', 'is-w3', 'is-w2']) {
       this.rail.createSpan({ cls: `fe-rich-outline-bar ${widthCls}` });
@@ -152,9 +153,11 @@ class DocumentOutline {
         viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', stroke: 'currentColor',
         'stroke-width': 1.6, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true',
       }, paths));
-      let label = '收起目录';
+      let label = t('收起目录', 'Collapse outline');
       if (!this.effectivePinned) {
-        label = this.tooNarrow && this.userPinned ? '页面较窄，拉宽后自动常开' : '固定目录';
+        label = this.tooNarrow && this.userPinned
+          ? t('页面较窄，拉宽后自动常开', 'Pane too narrow; auto-pins when wider')
+          : t('固定目录', 'Pin outline');
       }
       this.toggleBtn.setAttribute('title', label);
       this.toggleBtn.setAttribute('aria-label', label);

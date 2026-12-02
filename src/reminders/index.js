@@ -1,4 +1,5 @@
 const { ItemView } = require("obsidian");
+const { t } = require("../i18n");
 const VIEW = "jdoc-reminders";
 
 function localDay(date = new Date()) {
@@ -99,7 +100,7 @@ function registerReminders(plugin) {
   };
   plugin.registerView(VIEW, leaf => new RemindersView(leaf, index));
   plugin.addCommand({
-    id: "reminders", name: "打开日期提醒",
+    id: "reminders", name: t("打开日期提醒", "Open date reminders"),
     callback: async () => {
       const existing = app.workspace.getLeavesOfType(VIEW)[0];
       const leaf = existing || app.workspace.getRightLeaf(false);
