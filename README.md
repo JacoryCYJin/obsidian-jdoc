@@ -4,6 +4,8 @@ Feishu/Lark-style visual Markdown editor, floating outline, and wiki tree for Ob
 
 > Desktop only (`isDesktopOnly: true`). Automatically adapts to Obsidian's UI language (English and Simplified Chinese).
 
+![JDoc Editor Preview](assets/jdoc-demo.png)
+
 ## Features
 
 - **Visual Rich-Text Markdown Editor**: Edit `.md` notes in a clean WYSIWYG surface powered by TipTap/ProseMirror while preserving original Markdown structure, callouts, multi-column blocks, tables, footnotes, and wiki links.
