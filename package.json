@@ -3,7 +3,9 @@
   "private": true,
   "version": "1.0.0",
   "scripts": {
-    "build": "node scripts/build.cjs"
+    "build": "node scripts/build.cjs",
+    "build:dev": "node scripts/build.cjs --dev",
+    "test": "node scripts/test.cjs"
   },
   "devDependencies": {
     "esbuild": "0.25.12",

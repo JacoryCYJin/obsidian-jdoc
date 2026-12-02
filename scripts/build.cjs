@@ -1,6 +1,8 @@
 const esbuild = require("esbuild");
 const fs = require("node:fs");
 
+const dev = process.argv.includes("--dev");
+
 esbuild.buildSync({
   entryPoints: ["src/main.js"],
   bundle: true,
@@ -8,6 +10,9 @@ esbuild.buildSync({
   format: "cjs",
   target: "es2021",
   external: ["obsidian", "@codemirror/*"],
+  minify: !dev,
+  treeShaking: true,
+  legalComments: "none",
   outfile: "dist/main.js",
 });
 fs.copyFileSync("manifest.json", "dist/manifest.json");
