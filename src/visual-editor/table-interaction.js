@@ -95,7 +95,7 @@ function getActiveCellAttrs(editor) {
   if (!cells.length) return { sourceTextAlign: null, sourceVerticalAlign: null, sourceFill: null };
   const attrs = cells[0].node.attrs || {};
   return {
-    sourceTextAlign: attrs.sourceTextAlign || null,
+    sourceTextAlign: attrs.sourceTextAlign || attrs.align || null,
     sourceVerticalAlign: attrs.sourceVerticalAlign || null,
     sourceFill: attrs.sourceFill || null,
   };
@@ -106,7 +106,10 @@ function setSelectedCellsAttr(editor, attrName, value) {
   if (!cells.length) return false;
   const tr = editor.state.tr;
   for (const { node, pos } of cells) {
-    tr.setNodeMarkup(pos, null, { ...node.attrs, [attrName]: value ?? null });
+    const nextAttrs = attrName === 'sourceTextAlign'
+      ? { ...node.attrs, sourceTextAlign: value ?? null, align: value ?? null }
+      : { ...node.attrs, [attrName]: value ?? null };
+    tr.setNodeMarkup(pos, null, nextAttrs);
     if (attrName === 'sourceTextAlign') {
       let childPos = pos + 1;
       for (let i = 0; i < node.childCount; i++) {
@@ -128,7 +131,6 @@ class TableInteractions {
     this.editor = surface.editor;
     this.root = surface.root;
     this.rowDrag = null;
-    this.headerPointer = null;
     this.popover = null;
     this.toolbar = document.body.createDiv({ cls: 'fe-rich-table-toolbar', attr: { role: 'toolbar', 'aria-label': '表格操作' } });
     this.toolbar.hidden = true;
@@ -181,19 +183,12 @@ class TableInteractions {
       if (!info) return;
       this.rowDrag = { handle, wrapper, source, target: source, tablePosition: info.tablePosition, pointerId: event.pointerId, x: event.clientX, y: event.clientY, moving: false };
       handle.setPointerCapture?.(event.pointerId);
-      this.headerPointer = null;
       return;
     }
     if (this.editor.view.dom.classList.contains('resize-cursor')) {
       const table = event.target.closest('table');
       if (table && this.editor.view.dom.contains(table)) this.lockColumnWidths(table);
-      this.headerPointer = null;
-      return;
     }
-    const header = event.target.closest('th');
-    this.headerPointer = header && this.editor.view.dom.contains(header)
-      ? { x: event.clientX, y: event.clientY, moved: false }
-      : null;
   }
   pointerMove(event) {
     const drag = this.rowDrag;
@@ -208,9 +203,7 @@ class TableInteractions {
       if (target && target.closest('.tableWrapper') === drag.wrapper) drag.target = Number(target.dataset.row);
       event.preventDefault();
       event.stopPropagation();
-      return;
     }
-    if (this.headerPointer && event.buttons === 1 && Math.hypot(event.clientX - this.headerPointer.x, event.clientY - this.headerPointer.y) > 5) this.headerPointer.moved = true;
   }
   pointerUp(event) {
     const drag = this.rowDrag;
@@ -249,15 +242,7 @@ class TableInteractions {
       event.preventDefault();
       event.stopPropagation();
       this.selectColumnAt(column.closest('.tableWrapper'), Number(column.dataset.column), event);
-      return;
     }
-    const header = event.target.closest('th');
-    if (header && this.editor.view.dom.contains(header) && !this.headerPointer?.moved) {
-      event.preventDefault();
-      event.stopPropagation();
-      this.selectColumn(header, event);
-    }
-    this.headerPointer = null;
   }
   selectRow(handle, event) {
     const index = Number(handle.dataset.row), row = handle.closest('.tableWrapper').querySelectorAll('tr')[index];
@@ -270,15 +255,6 @@ class TableInteractions {
       ? selection.$anchorCell.pos
       : first.position;
     this.selectRange(anchor, last.position, 'row');
-  }
-  selectColumn(cell, event) {
-    const info = this.info(cell);
-    if (!info) return;
-    const selection = this.editor.state.selection;
-    const anchor = event.shiftKey && selection instanceof CellSelection && selection.$anchorCell.node(-1) === info.table
-      ? selection.$anchorCell.pos
-      : info.position;
-    this.selectRange(anchor, info.position, 'column');
   }
   selectColumnAt(wrapper, column, event) {
     const firstCell = wrapper.querySelector(':scope > table td,:scope > table th');

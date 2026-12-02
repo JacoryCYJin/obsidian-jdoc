@@ -44,10 +44,6 @@ class JDoc extends Plugin {
       treeHidden: ["assets"],
       ...stored,
     };
-    this.applyDocIcon();
-    this.register(() => {
-      document.documentElement.style.removeProperty("--fe-doc-icon-mask");
-    });
     this.tableRecords = new Map();
     this.tableResizeObserver = new ResizeObserver(() => this.queuePosition());
     this.windows = new Map();
@@ -569,15 +565,6 @@ class JDocSettings extends require("obsidian").PluginSettingTab {
       .setDesc(t("保存到 assets/笔记目录/笔记名/。", "Saved under assets/<note-folder>/<note-name>/."));
   }
 }
-
-JDoc.prototype.applyDocIcon = function() {
-  const iconName = this.data?.docIcon || "file-text";
-  const svg = typeof getIcon === "function" ? getIcon(iconName) : null;
-  if (!svg) return;
-  svg.setAttribute("stroke", "#000");
-  const xml = new XMLSerializer().serializeToString(svg);
-  document.documentElement.style.setProperty("--fe-doc-icon-mask", `url("data:image/svg+xml,${encodeURIComponent(xml)}")`);
-};
 
 Object.assign(JDoc.prototype, resizing, content);
 module.exports = JDoc;
