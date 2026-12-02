@@ -54,13 +54,13 @@ const SourceAttributes = Extension.create({
       },
       sourceVerticalAlign: {
         default: null,
-        parseHTML: el => ['top', 'middle', 'bottom'].includes(el.style.verticalAlign) ? el.style.verticalAlign : null,
-        renderHTML: attrs => attrs.sourceVerticalAlign ? { style: 'vertical-align:' + attrs.sourceVerticalAlign } : {},
+        parseHTML: el => { const v = el.getAttribute('data-fe-valign') || el.style.verticalAlign; return ['top', 'middle', 'bottom'].includes(v) ? v : null; },
+        renderHTML: attrs => attrs.sourceVerticalAlign ? { 'data-fe-valign': attrs.sourceVerticalAlign, style: 'vertical-align:' + attrs.sourceVerticalAlign } : {},
       },
       sourceTextAlign: {
         default: null,
-        parseHTML: el => ['left','center','right','justify'].includes(el.style.textAlign) ? el.style.textAlign : null,
-        renderHTML: attrs => attrs.sourceTextAlign ? { style: 'text-align:' + attrs.sourceTextAlign } : {},
+        parseHTML: el => { const a = el.getAttribute('data-fe-align') || el.style.textAlign; return ['left','center','right','justify'].includes(a) ? a : null; },
+        renderHTML: attrs => attrs.sourceTextAlign ? { 'data-fe-align': attrs.sourceTextAlign, style: 'text-align:' + attrs.sourceTextAlign } : {},
       },
     } },
     { types: ['link'], attributes: {
