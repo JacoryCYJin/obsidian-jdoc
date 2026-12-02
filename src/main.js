@@ -38,17 +38,14 @@ class JDoc extends Plugin {
     const stored = (await this.loadData()) || {};
     this.data = {
       widths: {},
-      inlineCodeColor: "#d83931",
       docIcon: "file-text",
       autoOpenTree: true,
       defaultOutlinePinned: true,
       treeHidden: ["assets"],
       ...stored,
     };
-    this.applyInlineCodeColor();
     this.applyDocIcon();
     this.register(() => {
-      document.documentElement.style.removeProperty("--fe-inline-code-color");
       document.documentElement.style.removeProperty("--fe-doc-icon-mask");
     });
     this.tableRecords = new Map();
@@ -568,29 +565,10 @@ class JDocSettings extends require("obsidian").PluginSettingTab {
           await this.plugin.saveData(this.plugin.data);
         }));
     new Setting(element)
-      .setName(t("行内代码默认颜色", "Default inline code color"))
-      .setDesc(t("未单独设置文字颜色时，行内代码的默认显示颜色（默认红色 #d83931）。", "Default text color for inline code when no custom color is set (default #d83931)."))
-      .addColorPicker(picker => picker.setValue(/^#[0-9a-f]{6}$/i.test(this.plugin.data.inlineCodeColor || "") ? this.plugin.data.inlineCodeColor : "#d83931")
-        .onChange(async value => {
-          this.plugin.data.inlineCodeColor = value;
-          this.plugin.applyInlineCodeColor();
-          await this.plugin.saveData(this.plugin.data);
-        }))
-      .addExtraButton(button => button.setIcon("rotate-ccw").setTooltip(t("恢复默认红色", "Reset to default")).onClick(async () => {
-        this.plugin.data.inlineCodeColor = "#d83931";
-        this.plugin.applyInlineCodeColor();
-        await this.plugin.saveData(this.plugin.data);
-        this.display();
-      }));
-    new Setting(element)
       .setName(t("图片和附件", "Images and attachments"))
       .setDesc(t("保存到 assets/笔记目录/笔记名/。", "Saved under assets/<note-folder>/<note-name>/."));
   }
 }
-
-JDoc.prototype.applyInlineCodeColor = function() {
-  document.documentElement.style.setProperty("--fe-inline-code-color", this.data?.inlineCodeColor || "#d83931");
-};
 
 JDoc.prototype.applyDocIcon = function() {
   const iconName = this.data?.docIcon || "file-text";

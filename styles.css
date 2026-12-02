@@ -180,9 +180,13 @@
 .fe-column-actions button:focus-visible {
   opacity: 1;
 }
+.markdown-reading-view .fe-reading-hidden,
+.markdown-preview-view .fe-reading-hidden,
 .fe-reading-hidden,
+.markdown-reading-view table .fe-merged-covered,
+.markdown-preview-view table .fe-merged-covered,
 .fe-merged-covered {
-  display: none !important;
+  display: none;
 }
 .fe-resize-overlay {
   position: fixed;
@@ -305,25 +309,30 @@ button.fe-resize-handle.fe-resize-handle-end::before {
 }
 
 .callout.fe-callout-layout:not(.is-collapsible) {
-  display: grid;
-  grid-template-columns: 1.25em minmax(0, 1fr);
-  column-gap: 0.7em;
-  align-items: start;
-  padding: 0.85em 1em;
+  position: relative;
+  display: block;
+  padding: 0.85em 1em 0.85em 2.95em;
   border: 1px solid color-mix(in srgb, var(--fe-callout, var(--background-secondary)), var(--text-normal) 12%);
   border-radius: var(--radius-m);
 }
 
 .callout.fe-callout-layout:not(.is-collapsible) > .callout-title {
-  display: contents;
+  display: block;
+}
+
+.fe-callout-layout:not(.fe-callout-titled):not(.is-collapsible) > .callout-title {
+  margin: 0;
+  padding: 0;
 }
 
 .fe-callout-layout:not(.is-collapsible) > .callout-title > .callout-icon {
-  grid-column: 1;
-  grid-row: 1;
+  position: absolute;
+  left: 1em;
+  top: 0.85em;
   display: flex;
   align-items: center;
   justify-content: center;
+  width: 1.25em;
   min-height: 1.55em;
   color: var(--text-normal);
 }
@@ -344,20 +353,14 @@ button.fe-resize-handle.fe-resize-handle-end::before {
   display: none;
 }
 .fe-callout-layout:not(.is-collapsible) > .callout-title > .callout-title-inner {
-  grid-column: 2;
-  grid-row: 1;
   color: var(--text-normal);
 }
 .fe-callout-layout:not(.is-collapsible) > .callout-content {
-  grid-column: 2;
   min-width: 0;
   color: var(--text-normal);
 }
 .fe-callout-layout.fe-callout-titled:not(.is-collapsible) > .callout-content {
   margin-block-start: 0.4em;
-}
-.fe-callout-layout:not(.fe-callout-titled):not(.is-collapsible) > .callout-content {
-  grid-row: 1;
 }
 .fe-callout-layout > .callout-content > :first-child {
   margin-block-start: 0;

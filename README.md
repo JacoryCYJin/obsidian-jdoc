@@ -41,7 +41,7 @@ Feishu/Lark-style visual Markdown editor, floating outline, and wiki tree for Ob
 - **Auto-open wiki tree on startup**: Toggle whether the wiki tree opens automatically in the left sidebar on startup.
 - **Hidden folders in tree**: Comma-separated root folder names to hide in the wiki tree (default: `assets`).
 - **Pin document outline by default**: Choose whether the document outline starts pinned on wide panes.
-- **Template folder**, **Default inline code color**, and **Images and attachments** path info.
+- **Template folder** and **Images and attachments** path info.
 
 ## Installation
 
