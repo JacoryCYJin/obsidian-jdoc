@@ -4,8 +4,9 @@ const { setIcon } = require('obsidian');
 const { createColorButton, closeTextColorPopovers } = require('./toolbar');
 
 const CELL_BG_COLORS = [
-  ['无填充', null], ['浅灰', '#f2f3f5'], ['浅红', '#fde2e2'], ['浅橙', '#ffedd5'], ['浅黄', '#fef9c3'], ['浅绿', '#dcfce7'], ['浅蓝', '#dbeafe'], ['浅紫', '#f3e8ff'],
-  ['中灰', '#e5e7eb'], ['深灰', '#d1d5db'], ['中红', '#fca5a5'], ['中橙', '#fdba74'], ['中黄', '#fde047'], ['中绿', '#86efac'], ['中蓝', '#93c5fd'], ['中紫', '#d8b4fe'],
+  ['无填充', null],
+  ['浅克莱因蓝', '#D6DEF1'], ['浅朱砂红', '#F6E0DF'], ['浅落日橙', '#F9E7DC'], ['浅赭石黄', '#F6EDD9'], ['浅松石绿', '#D9E7E5'], ['浅鸢尾紫', '#E5E0F6'], ['浅石墨灰', '#E2E4E6'],
+  ['克莱因蓝', '#002FA7'], ['朱砂红', '#C83E37'], ['落日橙', '#D96B27'], ['赭石黄', '#C89214'], ['松石绿', '#146C5E'], ['鸢尾紫', '#5B3CC4'], ['石墨灰', '#4B5563'],
 ];
 
 function getTableHeaderState(tableNode) {
@@ -526,7 +527,6 @@ class TableInteractions {
       if (!columnGutter) {
         columnGutter = document.createElement('div');
         columnGutter.className = 'fe-rich-table-column-gutter';
-        columnGutter.setAttribute('aria-label', '表格列操作');
         wrapper.insertBefore(columnGutter, table);
       }
       const columns = table.querySelectorAll(':scope > colgroup > col');
@@ -545,7 +545,6 @@ class TableInteractions {
       if (!gutter) {
         gutter = document.createElement('div');
         gutter.className = 'fe-rich-table-gutter';
-        gutter.setAttribute('aria-label', '表格行操作');
         wrapper.insertBefore(gutter, table);
       }
       if (gutter.children.length !== table.rows.length) {

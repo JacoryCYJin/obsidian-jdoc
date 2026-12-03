@@ -49,6 +49,8 @@ Module._load = function (req, parent, isMain) {
       setIcon() {},
       TFolder: class {},
       TFile: class {},
+      TextFileView: class { constructor(leaf) { this.leaf = leaf; this.contentEl = {}; } },
+      resolveSubpath: () => null,
     };
   }
   return origLoad.apply(this, arguments);
@@ -87,4 +89,72 @@ assert.ok(parsedImg.includes("<img") && parsedImg.includes("data-fe-source-id=")
 execFileSync(process.execPath, [path.join(__dirname, "verify-visual-markdown.cjs")], { stdio: "inherit" });
 execFileSync(process.execPath, [path.join(__dirname, "verify-visual-media.cjs")], { stdio: "inherit" });
 
-console.log("JDOC_ALL_TESTS_OK");
+// 5. Save-during-edit & onClose regression tests
+const { VisualEditorView } = require(path.join(rootDir, "src/visual-editor/view.js"));
+const { VisualSurface } = require(path.join(rootDir, "src/visual-editor/surface.js"));
+(async () => {
+  const prevWindow = global.window;
+  global.window = { setTimeout, clearTimeout };
+  try {
+    let disk = "initial";
+    let releaseProcess;
+    let processCalls = 0;
+    const makeDoc = text => ({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text }] }] });
+    const file = { path: "note.md", basename: "note" };
+    const app = {
+      vault: {
+        read: async () => disk,
+        process: async (_, updater) => {
+          processCalls++;
+          if (processCalls === 1) await new Promise(resolve => { releaseProcess = resolve; });
+          disk = updater(disk);
+        },
+      },
+    };
+
+    const view = new VisualEditorView({}, { app, data: {} });
+    view.app = app;
+    view.file = file;
+    view.loadedSource = disk;
+    view.data = disk;
+    let currentDoc = makeDoc("initial");
+    const c = new DocumentCodec(dom.window.document, { sourcePath: "note.md" });
+    c.parse("<p>initial</p>");
+    c.original = disk;
+    c.bind(currentDoc);
+    const surface = Object.create(VisualSurface.prototype);
+    surface.codec = c;
+    surface.loadedSource = disk;
+    surface.editor = { getJSON: () => currentDoc };
+    surface.setStatus = text => { surface.statusText = text; };
+    surface.destroy = () => { surface.destroyed = true; };
+    view.surface = surface;
+
+    // Edit to "first" and start saving
+    currentDoc = makeDoc("first");
+    const firstSave = view.save(false);
+    while (!releaseProcess) await new Promise(resolve => setTimeout(resolve, 5));
+
+    // Continue editing to "second" while save #1 is in flight
+    currentDoc = makeDoc("second");
+    releaseProcess();
+    await firstSave;
+
+    assert.strictEqual(disk, "first");
+    assert.strictEqual(view.surface.dirty, true, "dirty must stay true when edited during save");
+
+    // Closing must flush "second" cleanly
+    await view.onClose();
+    assert.strictEqual(disk, "second");
+    assert.strictEqual(view.surface, null);
+    console.log("PASS save-during-edit and onClose drain");
+    console.log("JDOC_ALL_TESTS_OK");
+  } finally {
+    window.clearTimeout(undefined);
+    if (prevWindow === undefined) delete global.window;
+    else global.window = prevWindow;
+  }
+})().catch(error => {
+  console.error(error);
+  process.exit(1);
+});
