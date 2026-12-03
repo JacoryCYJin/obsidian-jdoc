@@ -4,7 +4,7 @@ const VIEW_TYPE = 'jdoc-visual-editor';
 
 class VisualEditorView extends TextFileView {
   constructor(leaf, plugin) {
-    super(leaf); this.plugin = plugin; this.surface = null; this.loadedSource = ''; this.conflict = false; this.pendingSave = null;
+    super(leaf); this.plugin = plugin; this.surface = null; this.loadedSource = ''; this.conflict = false; this.pendingSave = null; this.saveQueue = Promise.resolve();
     this.navigationState = {}; this.navigationVersion = 0;
     this.requestSave = () => { window.clearTimeout(this.pendingSave); this.pendingSave = window.setTimeout(() => { this.pendingSave = null; void this.save(false).catch(error => { console.error('JDoc visual editor save:', error); }); }, 500); };
   }
@@ -80,25 +80,57 @@ class VisualEditorView extends TextFileView {
       this.contentEl.createEl('p', { text: error.message }); console.error('JDoc visual editor load:', error);
     }
   }
-  async save(clear = false) {
-    if (!this.file || !this.surface) return;
-    const source = this.getViewData();
-    if (source === this.loadedSource) { if (clear) this.clear(); return; }
-    if (this.conflict) throw new Error('文件存在外部修改，自动保存已暂停。');
-    const disk = await this.app.vault.read(this.file);
-    if (disk !== this.loadedSource && disk !== source) { this.conflict = true; this.externalSource = disk; this.surface.setStatus('文件已在别处修改，点击处理', true); throw new Error('文件存在外部修改，自动保存已暂停。'); }
-    // Compare inside the vault operation as well, so a late external edit is never overwritten.
-    const expected = this.loadedSource;
-    try {
-      await this.app.vault.process(this.file, current => { if (current !== expected && current !== source) throw new Error('文件在保存前发生变化。'); return source; });
-      this.data = source; this.loadedSource = source; this.surface.markSaved(source);
-      if (clear) this.clear();
-    } catch (error) { this.surface?.setStatus('保存失败，点击重试', true); this.lastError = error; throw error; }
+  save(clear = false) {
+    const file = this.file;
+    const run = async () => {
+      if (!file || !this.surface || this.file !== file) return;
+      const { source, docFingerprint } = this.surface.captureSnapshot();
+      if (source === this.loadedSource) {
+        if (clear && !this.surface.dirty) this.clear();
+        return;
+      }
+      if (this.conflict) throw new Error('文件存在外部修改，自动保存已暂停。');
+      const disk = await this.app.vault.read(file);
+      if (disk !== this.loadedSource && disk !== source) {
+        this.conflict = true; this.externalSource = disk;
+        this.surface?.setStatus('文件已在别处修改，点击处理', true);
+        throw new Error('文件存在外部修改，自动保存已暂停。');
+      }
+      // Compare inside the vault operation as well, so a late external edit is never overwritten.
+      const expected = this.loadedSource;
+      try {
+        await this.app.vault.process(file, current => {
+          if (current !== expected && current !== source) throw new Error('文件在保存前发生变化。');
+          return source;
+        });
+        if (!this.surface || this.file !== file) return;
+        this.data = source; this.loadedSource = source;
+        const converged = this.surface.markSaved(source, docFingerprint);
+        if (!converged || this.surface.dirty) {
+          if (!clear) this.requestSave();
+        } else if (clear) {
+          this.clear();
+        }
+      } catch (error) {
+        this.surface?.setStatus('保存失败，点击重试', true);
+        this.lastError = error;
+        throw error;
+      }
+    };
+    const pending = this.saveQueue.catch(() => {}).then(run);
+    this.saveQueue = pending;
+    return pending;
   }
   clear() { window.clearTimeout(this.pendingSave); this.pendingSave = null; this.surface?.destroy(); this.surface = null; this.data = ''; }
   async onClose() {
-    window.clearTimeout(this.pendingSave); window.clearTimeout(this.navigationTimer); this.navigationVersion++;
-    try { await this.save(false); } catch { if (this.surface?.dirty) await this.recoverDraft(); }
+    window.clearTimeout(this.pendingSave); this.pendingSave = null;
+    window.clearTimeout(this.navigationTimer); this.navigationVersion++;
+    try {
+      for (let attempt = 0; attempt < 5; attempt++) {
+        await this.save(false);
+        if (!this.surface?.dirty || this.conflict) break;
+      }
+    } catch { if (this.surface?.dirty) await this.recoverDraft(); }
     this.surface?.destroy(); this.surface = null;
   }
   async recoverDraft() {

@@ -8,6 +8,7 @@ const { buildToolbar, control, TextPrompt, showFormatMenu, openTextColorPopover,
 const { BlockControls } = require('./block-controls');
 const { TableInteractions, CELL_BG_COLORS, getTableHeaderState, distributeColumnWidths, setSelectedCellsAttr, getActiveCellAttrs } = require('./table-interaction');
 const { DocumentOutline } = require('./outline');
+const { openDatePicker } = require('./date-picker');
 
 class VisualSurface {
   constructor(view, plugin, source) {
@@ -27,7 +28,7 @@ class VisualSurface {
     this.editor = new Editor({
       element: mount, extensions: editorExtensions(this.app, this.path), content: html || '<p></p>', injectCSS: false, enableContentCheck: false,
       editorProps: {
-        attributes: { class: 'fe-rich-prose', 'aria-label': '可视化文档编辑区', spellcheck: 'false' },
+        attributes: { class: 'fe-rich-prose', spellcheck: 'false' },
         handleDOMEvents: {
           contextmenu: (_, event) => this.contextMenu(event),
           click: (_, event) => {
@@ -83,7 +84,19 @@ class VisualSurface {
 
   get dirty() { return this.serialize() !== this.loadedSource; }
   serialize() { return this.codec.serialize(this.editor.getJSON()); }
-  markSaved(source) { this.loadedSource = source; this.codec.original = source; this.codec.baseline = fingerprint(this.editor.getJSON()); this.setStatus('已保存'); }
+  captureSnapshot() {
+    const json = this.editor.getJSON();
+    return { source: this.codec.serialize(json), docFingerprint: fingerprint(json) };
+  }
+  markSaved(source, savedFingerprint = null) {
+    this.loadedSource = source;
+    this.codec.original = source;
+    const currentFingerprint = fingerprint(this.editor.getJSON());
+    this.codec.baseline = savedFingerprint ?? currentFingerprint;
+    const converged = !savedFingerprint || currentFingerprint === savedFingerprint;
+    this.setStatus(converged ? '已保存' : '保存中…');
+    return converged;
+  }
   setStatus(text, error = false) { this.status.textContent = text; this.status.classList.toggle('is-error', error); }
   updateTools() { if (!this.editor || this.editor.isDestroyed) return; this.updateMain?.(); this.updateBubble?.(); }
 
@@ -131,11 +144,13 @@ class VisualSurface {
   }
 
   pickDate() {
-    const host = this.root.createDiv({ cls: 'fe-rich-date-picker' });
-    const input = host.createEl('input', { attr: { type: 'date', 'aria-label': '选择提醒日期' } });
-    input.addEventListener('change', () => { if (input.value) this.editor.chain().focus().insertContent('@' + input.value).run(); host.remove(); });
-    input.focus(); if (input.showPicker) input.showPicker();
-    input.addEventListener('blur', () => setTimeout(() => host.remove(), 200), { once: true });
+    const pos = this.editor.state.selection.from;
+    const coords = this.editor.view.coordsAtPos(pos);
+    openDatePicker({ left: coords.left, bottom: coords.bottom + 4, top: coords.top - 4 }, {
+      onSelect: iso => {
+        if (iso) this.editor.chain().focus().insertContent('@' + iso).run();
+      },
+    });
   }
 
   pickTemplate() {

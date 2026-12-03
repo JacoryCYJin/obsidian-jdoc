@@ -33,6 +33,25 @@ const COLORS = {
   green: "#cdf5c9",
   yellow: "#f9edb8",
 };
+const ACCENT_OPTIONS = [
+  ["obsidian", "跟随 Obsidian", "Follow Obsidian"],
+  ["blue", "克莱因蓝", "Klein Blue"],
+  ["red", "朱砂红", "Cinnabar Red"],
+  ["orange", "落日橙", "Sunset Orange"],
+  ["yellow", "赭石黄", "Ochre Yellow"],
+  ["green", "松石绿", "Turquoise Green"],
+  ["purple", "鸢尾紫", "Iris Purple"],
+  ["gray", "石墨灰", "Graphite Gray"],
+];
+const ACCENT_KEYS = new Set(ACCENT_OPTIONS.slice(1).map(([key]) => key));
+
+/** Apply the configured JDoc accent key to document.body for scoped CSS variables. */
+function applyJDocAccent(color) {
+  if (typeof document === "undefined" || !document.body) return;
+  if (ACCENT_KEYS.has(color)) document.body.dataset.jdocAccent = color;
+  else delete document.body.dataset.jdocAccent;
+}
+
 class JDoc extends Plugin {
   async onload() {
     const stored = (await this.loadData()) || {};
@@ -42,8 +61,10 @@ class JDoc extends Plugin {
       autoOpenTree: true,
       defaultOutlinePinned: true,
       treeHidden: ["assets"],
+      accentColor: "obsidian",
       ...stored,
     };
+    applyJDocAccent(this.data.accentColor);
     this.tableRecords = new Map();
     this.tableResizeObserver = new ResizeObserver(() => this.queuePosition());
     this.windows = new Map();
@@ -84,6 +105,9 @@ class JDoc extends Plugin {
 
   onunload() {
     this.unloading = true;
+    if (typeof document !== "undefined" && document.body) {
+      delete document.body.dataset.jdocAccent;
+    }
     window.clearTimeout(this.scanTimer);
     if (this.positionFrame) window.cancelAnimationFrame(this.positionFrame);
     this.closeMenu();
@@ -526,6 +550,18 @@ class JDocSettings extends require("obsidian").PluginSettingTab {
   display() {
     const element = this.containerEl;
     element.empty();
+    new Setting(element)
+      .setName(t("主题色", "Accent color"))
+      .setDesc(t("设置文档视图、左侧目录树选中栏与浮层控件的主题强调色。", "Set the accent color for JDoc views, sidebar tree selection, and popovers."))
+      .addDropdown(dropdown => {
+        for (const [key, zh, en] of ACCENT_OPTIONS) dropdown.addOption(key, t(zh, en));
+        const current = ACCENT_KEYS.has(this.plugin.data.accentColor) ? this.plugin.data.accentColor : "obsidian";
+        dropdown.setValue(current).onChange(async value => {
+          this.plugin.data.accentColor = value;
+          applyJDocAccent(value);
+          await this.plugin.saveData(this.plugin.data);
+        });
+      });
     new Setting(element)
       .setName(t("启动时自动打开目录树", "Auto-open wiki tree on startup"))
       .setDesc(t("启用后，在 Obsidian 启动或重载时自动在左侧栏打开目录树。", "Automatically open the wiki tree in the left sidebar when Obsidian starts."))
