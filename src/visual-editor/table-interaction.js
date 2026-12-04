@@ -147,8 +147,27 @@ class TableInteractions {
     this.root.addEventListener('pointerdown', this.onOutside, true);
     document.addEventListener('pointerup', this.onPointerUp, true);
     document.addEventListener('pointercancel', this.onPointerCancel, true);
+    this.gutterFrame = 0;
+    this.resizeFrame = 0;
+    this.observedElements = new WeakSet();
     this.observer = new MutationObserver(records => {
-      if (records.some(record => !(record.target.nodeType === 1 ? record.target : record.target.parentElement)?.closest('.fe-rich-table-gutter,.fe-rich-table-column-gutter'))) this.updateGutters();
+      const relevant = records.some(record => {
+        const targetEl = record.target.nodeType === 1 ? record.target : record.target.parentElement;
+        if (targetEl?.closest('.fe-rich-table-gutter,.fe-rich-table-column-gutter')) return false;
+        if (targetEl?.closest('.tableWrapper')) return true;
+        for (const nodes of [record.addedNodes, record.removedNodes]) {
+          for (const node of nodes) {
+            if (node.nodeType !== 1) continue;
+            if (node.matches?.('.tableWrapper,table') || node.querySelector?.('.tableWrapper,table')) return true;
+          }
+        }
+        return false;
+      });
+      if (!relevant || this.gutterFrame) return;
+      this.gutterFrame = requestAnimationFrame(() => {
+        this.gutterFrame = 0;
+        this.updateGutters();
+      });
     });
     this.observer.observe(this.editor.view.dom, { childList: true, subtree: true });
     this.resizeObserver = new ResizeObserver(() => {
@@ -516,13 +535,17 @@ class TableInteractions {
     this.updateGutters();
     this.updateSelection();
   }
+  observeElement(element) {
+    if (!element || this.observedElements.has(element)) return;
+    this.resizeObserver.observe(element);
+    this.observedElements.add(element);
+  }
   updateGutters() {
     if (this.editor.isDestroyed) return;
-    this.resizeObserver.disconnect();
     for (const wrapper of this.root.querySelectorAll('.tableWrapper')) {
       const table = wrapper.querySelector(':scope > table');
       if (!table) continue;
-      this.resizeObserver.observe(table);
+      this.observeElement(table);
       let columnGutter = wrapper.querySelector(':scope > .fe-rich-table-column-gutter');
       if (!columnGutter) {
         columnGutter = document.createElement('div');
@@ -530,8 +553,8 @@ class TableInteractions {
         wrapper.insertBefore(columnGutter, table);
       }
       const columns = table.querySelectorAll(':scope > colgroup > col');
-      for (const column of columns) this.resizeObserver.observe(column);
-      for (const row of table.rows) this.resizeObserver.observe(row);
+      for (const column of columns) this.observeElement(column);
+      for (const row of table.rows) this.observeElement(row);
       if (columnGutter.children.length !== columns.length) {
         columnGutter.replaceChildren();
         for (let index = 0; index < columns.length; index++) {
@@ -564,30 +587,44 @@ class TableInteractions {
     this.updateSelection();
   }
   syncControls() {
+    const plans = [];
     for (const wrapper of this.root.querySelectorAll('.tableWrapper')) {
       const table = wrapper.querySelector(':scope > table');
       if (!table) continue;
       const gutter = wrapper.querySelector(':scope > .fe-rich-table-gutter');
       const bar = wrapper.querySelector(':scope > .fe-rich-table-column-gutter');
       if (!gutter || !bar) continue;
-      gutter.style.height = '';
       const tableRect = table.getBoundingClientRect();
       const gutterRect = gutter.getBoundingClientRect();
-      const handles = gutter.children;
-      gutter.style.height = `${tableRect.height}px`;
-      if (handles.length === table.rows.length) for (let index = 0; index < table.rows.length; index++) {
-        const rect = table.rows[index].getBoundingClientRect();
-        handles[index].style.top = `${rect.top - gutterRect.top}px`;
-        handles[index].style.height = `${rect.height}px`;
-      }
-      const columns = table.querySelectorAll(':scope > colgroup > col');
-      if (bar.children.length !== columns.length) continue;
-      bar.style.width = `${tableRect.width}px`;
       const barRect = bar.getBoundingClientRect();
-      for (let index = 0; index < columns.length; index++) {
-        const rect = columns[index].getBoundingClientRect(), handle = bar.children[index];
-        handle.style.left = `${rect.left - barRect.left}px`;
-        handle.style.width = `${rect.width}px`;
+      const handles = gutter.children;
+      const rowRects = handles.length === table.rows.length
+        ? [...table.rows].map(row => row.getBoundingClientRect())
+        : null;
+      const columns = table.querySelectorAll(':scope > colgroup > col');
+      const colRects = bar.children.length === columns.length
+        ? [...columns].map(column => column.getBoundingClientRect())
+        : null;
+      plans.push({ gutter, bar, tableRect, gutterRect, barRect, handles, rowRects, colRects });
+    }
+    for (const plan of plans) {
+      const { gutter, bar, tableRect, gutterRect, barRect, handles, rowRects, colRects } = plan;
+      gutter.style.height = `${tableRect.height}px`;
+      if (rowRects) {
+        for (let index = 0; index < rowRects.length; index++) {
+          const rect = rowRects[index];
+          handles[index].style.top = `${rect.top - gutterRect.top}px`;
+          handles[index].style.height = `${rect.height}px`;
+        }
+      }
+      if (colRects) {
+        bar.style.width = `${tableRect.width}px`;
+        const barHandles = bar.children;
+        for (let index = 0; index < colRects.length; index++) {
+          const rect = colRects[index];
+          barHandles[index].style.left = `${rect.left - barRect.left}px`;
+          barHandles[index].style.width = `${rect.width}px`;
+        }
       }
     }
   }
@@ -598,6 +635,7 @@ class TableInteractions {
     this.toolbar = null;
     this.observer.disconnect();
     this.resizeObserver.disconnect();
+    cancelAnimationFrame(this.gutterFrame);
     cancelAnimationFrame(this.resizeFrame);
     this.root.removeEventListener('pointerdown', this.onPointerDown, true);
     this.root.removeEventListener('pointermove', this.onPointerMove, true);

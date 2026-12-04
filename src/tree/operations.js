@@ -182,15 +182,22 @@ async function createChildItem(app, plugin, parentNode, kind = "md", mode = "wik
     destFolder = parentNode.file?.parent || app.vault.getRoot();
   }
   const destKey = parentKeyFor(destFolder);
-  const baseTitle = kind === "jbase" ? "未命名多维表格" : "未命名文档";
-  const ext = kind === "jbase" ? ".j-base" : ".md";
+  const isFolder = kind === "folder";
+  const baseTitle = isFolder ? "未命名文件夹" : kind === "jbase" ? "未命名多维表格" : "未命名文档";
+  const ext = isFolder ? "" : kind === "jbase" ? ".j-base" : ".md";
   let name = `${baseTitle}${ext}`;
   let idx = 1;
-  while (app.vault.getAbstractFileByPath(joinPath(destKey, name))) {
+  while (app.vault.getAbstractFileByPath(joinPath(destKey, name)) ||
+    (isFolder && [".md", ".j-base"].some(suffix => app.vault.getAbstractFileByPath(joinPath(destKey, name + suffix))))) {
     name = `${baseTitle} ${idx++}${ext}`;
   }
   const fullPath = joinPath(destKey, name);
   const siblings = currentSiblingOrder(app, plugin, destKey, mode);
+  if (isFolder) {
+    const folder = await app.vault.createFolder(fullPath);
+    await saveOrderForParent(plugin, destKey, [...siblings, name]);
+    return { folder, expandedId: destKey || null };
+  }
   const content = kind === "jbase" ? createEmptyJBaseContent(name.slice(0, -ext.length)) : "";
   const file = await app.vault.create(fullPath, content);
   await saveOrderForParent(plugin, destKey, [...siblings, name]);

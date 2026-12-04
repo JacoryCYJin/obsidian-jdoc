@@ -50,6 +50,7 @@ Module._load = function (req, parent, isMain) {
       TFolder: class {},
       TFile: class {},
       TextFileView: class { constructor(leaf) { this.leaf = leaf; this.contentEl = {}; } },
+      ItemView: class { constructor(leaf) { this.leaf = leaf; } },
       resolveSubpath: () => null,
     };
   }
@@ -88,6 +89,7 @@ assert.ok(parsedImg.includes("<img") && parsedImg.includes("data-fe-source-id=")
 // 4. Visual markdown & media test suites
 execFileSync(process.execPath, [path.join(__dirname, "verify-visual-markdown.cjs")], { stdio: "inherit" });
 execFileSync(process.execPath, [path.join(__dirname, "verify-visual-media.cjs")], { stdio: "inherit" });
+execFileSync(process.execPath, [path.join(__dirname, "verify-board.cjs")], { stdio: "inherit" });
 
 // 5. Save-during-edit & onClose regression tests
 const { VisualEditorView } = require(path.join(rootDir, "src/visual-editor/view.js"));
@@ -148,6 +150,147 @@ const { VisualSurface } = require(path.join(rootDir, "src/visual-editor/surface.
     assert.strictEqual(disk, "second");
     assert.strictEqual(view.surface, null);
     console.log("PASS save-during-edit and onClose drain");
+
+    // 6. Performance optimization checks
+    const perfDom = new JSDOM("<!doctype html><html><body></body></html>");
+    global.document = perfDom.window.document;
+    global.window.requestAnimationFrame = cb => { cb(Date.now()); return 1; };
+    global.window.cancelAnimationFrame = () => {};
+    const installHelpers = proto => {
+      proto.empty = function () { this.replaceChildren(); };
+      proto.createEl = function (tag, opts = {}) {
+        const el = perfDom.window.document.createElement(tag);
+        if (opts.cls) el.className = opts.cls;
+        if (opts.text !== undefined) el.textContent = String(opts.text);
+        if (opts.attr) for (const [k, v] of Object.entries(opts.attr)) if (v !== undefined) el.setAttribute(k, String(v));
+        this.appendChild(el);
+        return el;
+      };
+      proto.createDiv = function (opts) { return this.createEl("div", opts); };
+      proto.createSpan = function (opts) { return this.createEl("span", opts); };
+    };
+    installHelpers(perfDom.window.HTMLElement.prototype);
+
+    const { DocumentOutline } = require(path.join(rootDir, "src/visual-editor/outline.js"));
+    const { FOLD_KEY } = require(path.join(rootDir, "src/visual-editor/heading-fold.js"));
+    const outlineProto = DocumentOutline.prototype;
+    let docHeadings = Array.from({ length: 50 }, (_, i) => ({
+      pos: i * 100 + 10,
+      node: { type: { name: "heading" }, attrs: { level: 2 }, textContent: `Heading ${i}` },
+    }));
+    let rectCalls = 0;
+    const headingDomEls = docHeadings.map((_, i) => {
+      const el = perfDom.window.document.createElement("h2");
+      el.getBoundingClientRect = () => { rectCalls++; return { top: i * 80 - 2000 }; };
+      return el;
+    });
+    const listEl = perfDom.window.document.createElement("div");
+    const scrollerEl = perfDom.window.document.createElement("div");
+    scrollerEl.scrollTop = 500;
+    scrollerEl.getBoundingClientRect = () => ({ top: 0 });
+    scrollerEl.scrollTo = () => {};
+    let scrolledTargetPos = -1;
+    const mockOutline = Object.create(outlineProto);
+    mockOutline.rafActive = 0;
+    mockOutline.rafRefresh = 0;
+    mockOutline.lastSignature = "";
+    mockOutline.items = [];
+    mockOutline.itemEls = [];
+    mockOutline.headingEls = [];
+    mockOutline.activeIndex = -1;
+    mockOutline.scrollLockUntil = 0;
+    mockOutline.listEl = listEl;
+    mockOutline.el = perfDom.window.document.createElement("div");
+    mockOutline.surface = {
+      root: perfDom.window.document.body,
+      scroller: scrollerEl,
+      view: { file: { basename: "Doc" } },
+      editor: {
+        isDestroyed: false,
+        state: {
+          doc: { descendants: cb => docHeadings.forEach(item => cb(item.node, item.pos)) },
+          [FOLD_KEY.key]: { hiddenRanges: [] },
+        },
+        view: { nodeDOM: pos => headingDomEls[docHeadings.findIndex(h => h.pos === pos)] || null },
+      },
+    };
+    mockOutline.resolveHeadingElement = pos => {
+      const idx = docHeadings.findIndex(h => h.pos === pos);
+      return idx >= 0 ? headingDomEls[idx] : null;
+    };
+    mockOutline.scrollToHeading = pos => { scrolledTargetPos = pos; };
+    mockOutline.showTooltip = () => {};
+    mockOutline.hideTooltip = () => {};
+    mockOutline.ensureActiveVisible = () => {};
+
+    // Rebuild once, then shift pos without changing heading structure -> 0 DOM rebuilds & dynamic pos on click
+    const origGetState = FOLD_KEY.getState;
+    FOLD_KEY.getState = () => ({ hiddenRanges: [] });
+    try {
+      mockOutline.refresh();
+      const firstHeadingBtn = mockOutline.itemEls[1];
+      docHeadings = docHeadings.map(h => ({ ...h, pos: h.pos + 35 }));
+      mockOutline.refresh();
+      assert.strictEqual(mockOutline.itemEls[1], firstHeadingBtn, "Pos-only edit must not rebuild outline DOM");
+      firstHeadingBtn.click();
+      assert.strictEqual(scrolledTargetPos, 45, "Click must scroll to updated in-place pos");
+
+      // Binary search active heading check (25 * 80 - 2000 = 0 <= 56, 26 * 80 - 2000 = 80 > 56 => item index 26)
+      rectCalls = 0;
+      mockOutline.updateActive();
+      assert.strictEqual(mockOutline.activeIndex, 26, "Binary search should match heading 25 (item index 26)");
+      assert.ok(rectCalls < 12, `Expected O(log N) rect reads on 50 headings, got ${rectCalls}`);
+    } finally {
+      FOLD_KEY.getState = origGetState;
+    }
+
+    // Two-phase read/write in TableInteractions.syncControls
+    const { TableInteractions } = require(path.join(rootDir, "src/visual-editor/table-interaction.js"));
+    const rootEl = perfDom.window.document.createElement("div");
+    const wrapperEl = rootEl.createDiv({ cls: "tableWrapper" });
+    const gutterEl = wrapperEl.createDiv({ cls: "fe-rich-table-gutter" });
+    const colBarEl = wrapperEl.createDiv({ cls: "fe-rich-table-column-gutter" });
+    const tableEl = wrapperEl.createEl("table");
+    const colgroupEl = tableEl.createEl("colgroup");
+    const col0 = colgroupEl.createEl("col");
+    const tr0 = tableEl.createEl("tr");
+    const rowHandle0 = gutterEl.createEl("button");
+    const colHandle0 = colBarEl.createEl("button");
+    tableEl.getBoundingClientRect = () => ({ width: 200, height: 40 });
+    gutterEl.getBoundingClientRect = () => ({ top: 100 });
+    colBarEl.getBoundingClientRect = () => ({ left: 10 });
+    tr0.getBoundingClientRect = () => ({ top: 105, height: 32 });
+    col0.getBoundingClientRect = () => ({ left: 25, width: 120 });
+    gutterEl.style.height = "99px";
+    TableInteractions.prototype.syncControls.call({ root: rootEl });
+    assert.strictEqual(gutterEl.style.height, "40px");
+    assert.strictEqual(rowHandle0.style.top, "5px");
+    assert.strictEqual(rowHandle0.style.height, "32px");
+    assert.strictEqual(colBarEl.style.width, "200px");
+    assert.strictEqual(colHandle0.style.left, "15px");
+    assert.strictEqual(colHandle0.style.width, "120px");
+
+    // O(1) active highlight in JDocTreeView
+    const { JDocTreeView } = require(path.join(rootDir, "src/tree/view.js"));
+    const treeRowA = perfDom.window.document.createElement("div");
+    const treeRowB = perfDom.window.document.createElement("div");
+    treeRowA.className = "fe-tree-row is-active";
+    treeRowB.className = "fe-tree-row";
+    let queryAllCalls = 0;
+    let activeFilePath = "b.md";
+    const mockTree = {
+      listEl: { querySelectorAll: () => { queryAllCalls++; return []; } },
+      rowByPath: new Map([["a.md", treeRowA], ["b.md", treeRowB]]),
+      activeRowEl: treeRowA,
+      app: { workspace: { getActiveFile: () => ({ path: activeFilePath }) } },
+    };
+    JDocTreeView.prototype.updateActiveHighlight.call(mockTree);
+    assert.strictEqual(queryAllCalls, 0, "Tree highlight switch must not scan all rows");
+    assert.strictEqual(treeRowA.classList.contains("is-active"), false);
+    assert.strictEqual(treeRowB.classList.contains("is-active"), true);
+    assert.strictEqual(mockTree.activeRowEl, treeRowB);
+    perfDom.window.close();
+    console.log("PASS jdoc performance optimizations");
     console.log("JDOC_ALL_TESTS_OK");
   } finally {
     window.clearTimeout(undefined);
