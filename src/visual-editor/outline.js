@@ -53,9 +53,11 @@ class DocumentOutline {
     this.hoverOpen = false;
     this.closeTimer = 0;
     this.rafActive = 0;
+    this.rafRefresh = 0;
     this.lastSignature = '';
     this.items = [];
     this.itemEls = [];
+    this.headingEls = [];
     this.activeIndex = 0;
     this.scrollLockUntil = 0;
 
@@ -175,20 +177,31 @@ class DocumentOutline {
     this.el.classList?.toggle('is-hover-open', !this.effectivePinned && this.hoverOpen);
   }
 
+  scheduleRefresh() {
+    if (this.rafRefresh) return;
+    this.rafRefresh = window.requestAnimationFrame(() => {
+      this.rafRefresh = 0;
+      this.refresh();
+    });
+  }
+
   refresh() {
     const editor = this.surface.editor;
     if (!editor || editor.isDestroyed) return;
     const hiddenRanges = FOLD_KEY.getState(editor.state)?.hiddenRanges || [];
     const headings = extractVisibleHeadings(editor.state.doc, hiddenRanges);
     const title = this.surface.view?.file?.basename || '无标题';
-    const signature = `${title}\n${headings.map(h => `${h.pos}:${h.level}:${h.text}`).join('\n')}`;
+    const signature = `${title}\n${headings.map(h => `${h.level}:${h.text}`).join('\n')}`;
     if (signature === this.lastSignature) {
+      this.items = headings;
       this.scheduleActiveUpdate();
       return;
     }
     this.lastSignature = signature;
     this.items = headings;
     this.itemEls = [];
+    this.headingEls = [];
+    this.activeIndex = -1;
     this.listEl.empty();
 
     const bindTooltip = (el, text) => {
@@ -223,7 +236,10 @@ class DocumentOutline {
         attr: { type: 'button', 'data-depth': String(depth) },
       });
       bindTooltip(btn, heading.text);
-      btn.addEventListener('click', () => this.scrollToHeading(heading.pos, itemIndex));
+      btn.addEventListener('click', () => {
+        const current = this.items[idx];
+        if (current) this.scrollToHeading(current.pos, itemIndex);
+      });
       this.itemEls.push(btn);
     });
 
@@ -279,11 +295,20 @@ class DocumentOutline {
     this.tooltipEl?.classList?.remove('is-visible');
   }
 
+  getHeadingElement(index) {
+    const cached = this.headingEls[index];
+    if (cached && cached.isConnected !== false) return cached;
+    const heading = this.items[index];
+    const resolved = heading ? this.resolveHeadingElement(heading.pos) : null;
+    this.headingEls[index] = resolved;
+    return resolved;
+  }
+
   setActiveIndex(index) {
+    if (this.activeIndex === index) return;
+    if (this.activeIndex >= 0) this.itemEls[this.activeIndex]?.classList?.remove('is-active');
     this.activeIndex = index;
-    this.itemEls.forEach((el, idx) => {
-      el.classList?.toggle('is-active', idx === index);
-    });
+    this.itemEls[index]?.classList?.add('is-active');
   }
 
   ensureActiveVisible(index) {
@@ -319,17 +344,27 @@ class DocumentOutline {
       this.ensureActiveVisible(0);
       return;
     }
-    const scrollerTop = scroller.getBoundingClientRect().top;
-    let matchedIndex = 0;
-    for (let i = 0; i < this.items.length; i++) {
-      const el = this.resolveHeadingElement(this.items[i].pos);
-      if (!el) continue;
-      if (el.getBoundingClientRect().top <= scrollerTop + 56) {
-        matchedIndex = i + 1;
+    const threshold = scroller.getBoundingClientRect().top + 56;
+    let lo = 0;
+    let hi = this.items.length - 1;
+    let found = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      let probe = mid;
+      let el = this.getHeadingElement(probe);
+      while (!el && probe > lo) el = this.getHeadingElement(--probe);
+      if (!el) {
+        lo = mid + 1;
+        continue;
+      }
+      if (el.getBoundingClientRect().top <= threshold) {
+        found = probe;
+        lo = Math.max(mid, probe) + 1;
       } else {
-        break;
+        hi = probe - 1;
       }
     }
+    const matchedIndex = found + 1;
     this.setActiveIndex(matchedIndex);
     this.ensureActiveVisible(matchedIndex);
   }
@@ -339,6 +374,10 @@ class DocumentOutline {
     if (this.rafActive) {
       window.cancelAnimationFrame(this.rafActive);
       this.rafActive = 0;
+    }
+    if (this.rafRefresh) {
+      window.cancelAnimationFrame(this.rafRefresh);
+      this.rafRefresh = 0;
     }
     for (const evt of ['wheel', 'pointerdown', 'touchstart']) {
       this.surface.scroller?.removeEventListener?.(evt, this.onUserScrollInput);

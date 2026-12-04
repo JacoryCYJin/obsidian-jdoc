@@ -1,0 +1,13 @@
+.fe-rich-board { display: block; position: relative; margin: 16px 0; overflow: hidden; border: 1px solid var(--background-modifier-border); border-radius: 8px; background: var(--background-primary); white-space: normal; line-height: 1.4; }
+.fe-rich-board.is-editing { border-color: var(--interactive-accent); }
+.fe-rich-board-header { display: flex; align-items: center; gap: 8px; min-height: 42px; padding: 6px 10px; background: var(--background-secondary); color: var(--text-normal); font-size: 13px; }
+.fe-rich-board-header > span:first-child { display: inline-flex; }
+.fe-rich-board-header svg { width: 16px; height: 16px; }
+.fe-rich-board-header .fe-rich-board-status { margin-left: auto; padding: 3px 6px; height: auto; box-shadow: none; background: transparent; color: var(--text-muted); font-size: 12px; }
+.fe-rich-board-header .fe-rich-board-status:disabled { opacity: 1; cursor: default; }
+.fe-rich-board-header .fe-rich-board-status.is-error { color: var(--text-error); }
+.fe-rich-board-header .fe-rich-board-edit { height: 28px; padding: 3px 10px; font-size: 12px; }
+.fe-rich-board-edit:focus-visible, .fe-rich-board-status:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 2px; }
+.fe-rich-board-body { height: 540px; min-width: 0; }
+.fe-rich-board iframe { display: block; width: 100%; height: 100%; border: 0; }
+@media (max-height: 740px) { .fe-rich-board-body { height: 460px; } }

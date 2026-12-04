@@ -81,6 +81,10 @@ function footnoteDefinitionToken(source) {
 }
 
 const markdown = new Marked({ gfm: true, breaks: false, extensions: [
+  { name: 'feBoard', level: 'block', start: source => source.search(/^!\[\[[^\]\n]+\.excalidraw(?:\|[^\]\n]*)?\]\]/m), tokenizer(source) {
+    const match = source.match(/^!\[\[([^\]\n|]+\.excalidraw)(?:\|[^\]\n]*)?\]\][ \t]*(?:\n|$)/);
+    if (match) return { type: 'feBoard', raw: match[0], path: match[1] };
+  } },
   { name: 'feFootnoteDefinition', level: 'block', start: source => source.search(/^\[\^/m), tokenizer: footnoteDefinitionToken },
   { name: 'feColumns', level: 'block', start: source => source.indexOf('%% col-start'), tokenizer: columnToken },
   { name: 'feCallout', level: 'block', start: source => source.search(/^>\s*\[!/m), tokenizer: calloutToken },
@@ -269,6 +273,7 @@ class DocumentCodec {
     const attr = this.remember(token.raw || '', token);
     const wrap = (tag, content, attributes = '') => `<${tag}${attr}${attributes}>${content}</${tag}>`;
     switch (token.type) {
+      case 'feBoard': return wrap('section', '', ` data-fe-board="${escapeHTML(token.path)}"`);
       case 'feFootnoteDefinition': return wrap('section', this.blocks(token.body) || '<p></p>', ` data-fe-footnote-definition="${escapeHTML(token.id)}"`);
       case 'feColumns': return wrap('section', token.columns.map(column => `<section data-fe-column data-width="${column.width}">${this.blocks(column.lines.join('\n')) || '<p></p>'}</section>`).join(''), ' data-fe-columns');
       case 'feCallout': {
@@ -412,6 +417,7 @@ class DocumentCodec {
     const attrs = node.attrs || {};
     const children = () => joinBlocks((node.content || []).map(child => this.render(child, true)));
     switch (node.type) {
+      case 'board': return `![[${attrs.src}]]`;
       case 'paragraph': {
         let value = this.renderInline(node.content || []);
         if (!value) return '<p class="fe-source-empty"><br></p>';

@@ -19,6 +19,8 @@ class JDocTreeView extends ItemView {
     this.dropState = null;
     this.refreshTimer = null;
     this.previewLeaf = null;
+    this.rowByPath = new Map();
+    this.activeRowEl = null;
   }
 
   findOpenLeafForFile(file) {
@@ -178,9 +180,11 @@ class JDocTreeView extends ItemView {
   updateActiveHighlight() {
     if (!this.listEl) return;
     const activePath = this.app.workspace.getActiveFile()?.path || "";
-    for (const row of this.listEl.querySelectorAll(".fe-tree-row")) {
-      row.classList.toggle("is-active", !!activePath && row.dataset.filePath === activePath);
-    }
+    const nextRow = activePath ? (this.rowByPath?.get(activePath) || null) : null;
+    if (this.activeRowEl === nextRow) return;
+    this.activeRowEl?.classList?.remove("is-active");
+    nextRow?.classList?.add("is-active");
+    this.activeRowEl = nextRow;
   }
 
   revealActiveFile() {
@@ -198,13 +202,23 @@ class JDocTreeView extends ItemView {
 
   async handleCreateChild(parentNode, kind) {
     try {
-      const { file, expandedId } = await createChildItem(this.app, this.plugin, parentNode, kind, this.mode);
+      const { file, folder, expandedId } = await createChildItem(this.app, this.plugin, parentNode, kind, this.mode);
       if (expandedId) {
         this.expanded.add(expandedId);
         this.persistExpanded();
       }
+      window.clearTimeout(this.refreshTimer);
       this.render();
-      await this.app.workspace.getLeaf(false).openFile(file);
+      if (folder) {
+        const node = findNodeById(this.nodes, folder.path);
+        const row = [...this.listEl.querySelectorAll(".fe-tree-row")].find(el => el.dataset.nodeId === folder.path);
+        if (node && row) {
+          row.scrollIntoView({ block: "nearest" });
+          this.startInlineRename(node, row);
+        }
+      } else {
+        await this.app.workspace.getLeaf(false).openFile(file);
+      }
     } catch (error) {
       console.error("JDoc Tree create:", error);
       new Notice("新建失败：" + error.message);
@@ -251,10 +265,12 @@ class JDocTreeView extends ItemView {
         }));
       }
       menu.addItem(item => item.setTitle(t("新建子文档", "New child document")).setIcon("file-plus").onClick(() => this.handleCreateChild(node, "md")));
+      menu.addItem(item => item.setTitle(t("新建文件夹", "New folder")).setIcon("folder-plus").onClick(() => this.handleCreateChild(node, "folder")));
       menu.addItem(item => item.setTitle(t("新建子多维表格", "New child database")).setIcon("table-2").onClick(() => this.handleCreateChild(node, "jbase")));
       menu.addSeparator();
     } else if (node.folder) {
       menu.addItem(item => item.setTitle(t("新建文档", "New document")).setIcon("file-plus").onClick(() => this.handleCreateChild(node, "md")));
+      menu.addItem(item => item.setTitle(t("新建文件夹", "New folder")).setIcon("folder-plus").onClick(() => this.handleCreateChild(node, "folder")));
       menu.addItem(item => item.setTitle(t("新建多维表格", "New database")).setIcon("table-2").onClick(() => this.handleCreateChild(node, "jbase")));
       menu.addSeparator();
     }
@@ -280,6 +296,8 @@ class JDocTreeView extends ItemView {
     const scrollTop = this.listEl.scrollTop;
     this.nodes = buildTreeNodes(this.app.vault.getRoot(), this.plugin.data.treeOrder || {}, this.mode, this.plugin.data.treeHidden);
     const activePath = this.app.workspace.getActiveFile()?.path || "";
+    this.rowByPath = new Map();
+    this.activeRowEl = null;
     this.listEl.empty();
 
     const renderList = (nodes, depth) => {
@@ -295,7 +313,11 @@ class JDocTreeView extends ItemView {
           attr: { role: "treeitem", "aria-expanded": canExpand ? String(isExpanded) : undefined, tabindex: "0" },
         });
         row.dataset.nodeId = node.id;
-        if (node.file) row.dataset.filePath = node.file.path;
+        if (node.file) {
+          row.dataset.filePath = node.file.path;
+          this.rowByPath.set(node.file.path, row);
+          if (isActive) this.activeRowEl = row;
+        }
         row.style.paddingLeft = `${8 + depth * 18}px`;
         row.draggable = true;
 

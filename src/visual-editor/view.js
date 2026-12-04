@@ -125,6 +125,8 @@ class VisualEditorView extends TextFileView {
   async onClose() {
     window.clearTimeout(this.pendingSave); this.pendingSave = null;
     window.clearTimeout(this.navigationTimer); this.navigationVersion++;
+    try { await this.surface?.flushBoards(); }
+    catch (error) { new Notice('画板保存失败，已保留恢复副本：' + error.message); }
     try {
       for (let attempt = 0; attempt < 5; attempt++) {
         await this.save(false);

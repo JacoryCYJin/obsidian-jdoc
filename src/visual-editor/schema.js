@@ -14,6 +14,7 @@ const { FeCodeBlock } = require('./code-block');
 const { HeadingFold } = require('./heading-fold');
 const { imageExtension, inlineImageExtension, PreservedBlock } = require('./media');
 const { sourceMedia, colorPattern } = require('./source-media');
+const { boardExtension } = require('../board/extension');
 
 function dataAttribute(name, parse = value => value) {
   return {
@@ -30,7 +31,7 @@ function dataAttribute(name, parse = value => value) {
 const SourceAttributes = Extension.create({
   name: 'feSourceAttributes',
   addGlobalAttributes() { return [
-    { types: ['paragraph', 'heading', 'blockquote', 'callout', 'columns', 'column', 'bulletList', 'orderedList', 'taskList', 'taskItem', 'listItem', 'horizontalRule', 'codeBlock', 'image', 'table', 'tableRow', 'tableCell', 'tableHeader', 'preservedBlock', 'footnoteDefinition'], attributes: {
+    { types: ['paragraph', 'heading', 'blockquote', 'callout', 'columns', 'column', 'bulletList', 'orderedList', 'taskList', 'taskItem', 'listItem', 'horizontalRule', 'codeBlock', 'image', 'board', 'table', 'tableRow', 'tableCell', 'tableHeader', 'preservedBlock', 'footnoteDefinition'], attributes: {
       sourceId: { default: null, parseHTML: el => el.getAttribute('data-fe-source-id'), renderHTML: () => ({}) },
     } },
     { types: ['textStyle', 'bold', 'italic', 'strike', 'code', 'link', 'highlight', 'underline', 'hardBreak', 'image'], attributes: {
@@ -102,7 +103,7 @@ function editorExtensions(app, sourcePath) {
     TableKit.configure({ table: { resizable: true, lastColumnResizable: true, cellMinWidth: 48 } }),
     TaskList, TaskItem.configure({ nested: true }),
     Callout, Columns, Column, HeadingFold.configure({ app, sourcePath }), imageExtension(app, sourcePath), inlineImageExtension(app, sourcePath), sourceMedia(app, sourcePath), PreservedBlock,
-    FootnoteRef, FootnoteDefinition, SourceAttributes, SourceInline,
+    boardExtension(app, sourcePath), FootnoteRef, FootnoteDefinition, SourceAttributes, SourceInline,
   ];
 }
 module.exports = { editorExtensions, SourceAttributes };

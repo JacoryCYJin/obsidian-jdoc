@@ -8,7 +8,9 @@ const { buildToolbar, control, TextPrompt, showFormatMenu, openTextColorPopover,
 const { BlockControls } = require('./block-controls');
 const { TableInteractions, CELL_BG_COLORS, getTableHeaderState, distributeColumnWidths, setSelectedCellsAttr, getActiveCellAttrs } = require('./table-interaction');
 const { DocumentOutline } = require('./outline');
+const { FOLD_KEY } = require('./heading-fold');
 const { openDatePicker } = require('./date-picker');
+const { createBoard } = require('../board/document');
 
 class VisualSurface {
   constructor(view, plugin, source) {
@@ -63,18 +65,34 @@ class VisualSurface {
         handlePaste: (_, event) => this.pasteFiles(event),
         handleDrop: (_, event) => this.pasteFiles(event, true),
       },
-      onUpdate: () => { if (!this.loading) { this.setStatus('保存中…'); view.requestSave(); this.updateSlash(); this.outline?.refresh(); } },
+      onUpdate: () => { if (!this.loading) { this.setStatus('保存中…'); view.requestSave(); this.updateSlash(); this.outline?.scheduleRefresh(); } },
       onSelectionUpdate: () => { this.updateTools(); this.updateFloating(); this.tableInteractions?.updateSelection(); },
       onFocus: () => { this.updateTools(); this.updateFloating(); },
       onBlur: () => this.updateFloating(),
-      onTransaction: () => { this.updateTools(); this.blockControls?.hide(); this.outline?.refresh(); },
+      onTransaction: ({ transaction }) => {
+        if (transaction.docChanged || transaction.selectionSet) this.blockControls?.hide();
+        if (transaction.getMeta(FOLD_KEY)) this.outline?.scheduleRefresh();
+        if (transaction.storedMarksSet || (transaction.docChanged && !transaction.selectionSet)) this.updateTools();
+      },
     });
     this.codec.bind(this.editor.getJSON()); this.loading = false; this.loadedSource = source;
     this.updateMain = buildToolbar(this, this.toolbar); this.updateBubble = buildToolbar(this, this.floating, true); this.updateTools();
     this.blockControls = new BlockControls(this);
     this.tableInteractions = new TableInteractions(this);
     this.outline = new DocumentOutline(this);
-    this.scrollListener = () => { this.updateFloating(); this.updateSlashPosition(); this.blockControls.hide(); this.tableInteractions?.hideToolbar?.(); this.outline?.scheduleActiveUpdate(); };
+    this.scrollFrame = 0;
+    this.scrollListener = () => {
+      this.blockControls.hide();
+      this.tableInteractions?.hideToolbar?.();
+      this.outline?.scheduleActiveUpdate();
+      if (this.scrollFrame) return;
+      this.scrollFrame = window.requestAnimationFrame(() => {
+        this.scrollFrame = 0;
+        if (!this.editor || this.editor.isDestroyed) return;
+        if (!this.floating.hidden) this.updateFloating();
+        if (!this.slash.hidden) this.updateSlashPosition();
+      });
+    };
     this.scroller.addEventListener('scroll', this.scrollListener, { passive: true });
     this.resizeObserver = new ResizeObserver(() => { this.updateFloating(); this.updateSlashPosition(); this.blockControls.hide(); this.outline?.updateLayout(); }); this.resizeObserver.observe(this.root);
     this.shortcutListener = event => this.handleFormatShortcut(event);
@@ -84,6 +102,7 @@ class VisualSurface {
 
   get dirty() { return this.serialize() !== this.loadedSource; }
   serialize() { return this.codec.serialize(this.editor.getJSON()); }
+  async flushBoards() { await Promise.all([...this.editor.storage.board.controllers].map(controller => controller.flush())); }
   captureSnapshot() {
     const json = this.editor.getJSON();
     return { source: this.codec.serialize(json), docFingerprint: fingerprint(json) };
@@ -127,6 +146,7 @@ class VisualSurface {
       command('正文', 'type', () => this.editor.chain().focus().setParagraph().run()),
       ...[1, 2, 3, 4].map(level => command(level + ' 级标题', 'heading-' + level, () => this.editor.chain().focus().toggleHeading({ level }).run())),
       command('表格', 'table-2', () => this.editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()),
+      command('画板', 'shapes', () => void this.insertBoard()),
       command('高亮块', 'square-pen', () => this.editor.chain().focus().setCallout({ kind: 'jdoc-light-gray', icon: 'info' }).run()),
       command('引用', 'quote', () => this.editor.chain().focus().toggleBlockquote().run()),
       command('两栏', 'columns-2', () => this.editor.chain().focus().insertColumns(2).run()),
@@ -141,6 +161,23 @@ class VisualSurface {
       command('日期提醒', 'calendar-clock', () => this.pickDate()),
       command('模板', 'layout-template', () => this.pickTemplate()),
     ];
+  }
+
+  async insertBoard() {
+    if (this.creatingBoard) return;
+    this.creatingBoard = true;
+    // Map the insertion point through edits made while Vault creates the file.
+    let position = this.editor.state.selection.from;
+    const map = ({ transaction }) => { position = transaction.mapping.map(position); };
+    this.editor.on('transaction', map);
+    try {
+      const file = await createBoard(this.app, this.view.file);
+      if (this.editor.isDestroyed) return;
+      this.editor.chain().focus().insertContentAt(position, [
+        { type: 'board', attrs: { src: file.path } }, { type: 'paragraph' },
+      ]).run();
+    } catch (error) { new Notice('创建画板失败：' + error.message); }
+    finally { this.editor.off('transaction', map); this.creatingBoard = false; }
   }
 
   pickDate() {
@@ -252,6 +289,7 @@ class VisualSurface {
    */
   handleFormatShortcut(event) {
     if (!event || event.isComposing || event.keyCode === 229 || !this.editor || this.editor.isDestroyed) return false;
+    if (event.target?.closest?.('.fe-rich-board')) return false;
     const dom = this.editor.view?.dom;
     if (!dom || (typeof document !== 'undefined' && (!document.activeElement || !dom.contains(document.activeElement)))) return false;
     const isNonMac = typeof navigator !== 'undefined' && /win|linux/i.test(navigator.platform || '');
@@ -299,6 +337,18 @@ class VisualSurface {
     openTextColorPopover(this.editor, coords ? { clientX: coords.left, clientY: coords.bottom } : null);
   }
 
-  destroy() { closeTextColorPopovers(); this.root.removeEventListener('keydown', this.shortcutListener, true); this.outline?.destroy(); this.tableInteractions.destroy(); this.blockControls.destroy(); this.resizeObserver.disconnect(); this.scroller.removeEventListener('scroll', this.scrollListener); this.editor.destroy(); this.root.empty(); this.root.classList.remove('fe-rich-view'); }
+  destroy() {
+    closeTextColorPopovers();
+    if (this.scrollFrame) { window.cancelAnimationFrame(this.scrollFrame); this.scrollFrame = 0; }
+    this.root.removeEventListener('keydown', this.shortcutListener, true);
+    this.outline?.destroy();
+    this.tableInteractions.destroy();
+    this.blockControls.destroy();
+    this.resizeObserver.disconnect();
+    this.scroller.removeEventListener('scroll', this.scrollListener);
+    this.editor.destroy();
+    this.root.empty();
+    this.root.classList.remove('fe-rich-view');
+  }
 }
 module.exports = { VisualSurface };
