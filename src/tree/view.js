@@ -107,6 +107,7 @@ class JDocTreeView extends ItemView {
     });
 
     this.listEl = this.contentEl.createDiv({ cls: "fe-tree-list", attr: { role: "tree" } });
+    this.registerDomEvent(this.listEl, "contextmenu", event => this.openRootMenu(event));
 
     const scheduleRender = () => {
       window.clearTimeout(this.refreshTimer);
@@ -251,6 +252,20 @@ class JDocTreeView extends ItemView {
     input.addEventListener("blur", () => void commit(true));
     input.focus();
     input.select();
+  }
+
+  openRootMenu(event) {
+    if (event.defaultPrevented || event.target?.closest?.('.fe-tree-row')) return;
+    event.preventDefault();
+    const menu = new Menu();
+    for (const [title, english, icon, kind] of [
+      ['新建文档', 'New document', 'file-plus', 'md'],
+      ['新建文件夹', 'New folder', 'folder-plus', 'folder'],
+      ['新建多维表格', 'New database', 'table-2', 'jbase'],
+    ]) {
+      menu.addItem(item => item.setTitle(t(title, english)).setIcon(icon).onClick(() => this.handleCreateChild(null, kind)));
+    }
+    menu.showAtMouseEvent(event);
   }
 
   openNodeMenu(node, rowEl, event) {

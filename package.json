@@ -5,7 +5,7 @@
   "scripts": {
     "build": "node scripts/build.cjs",
     "build:dev": "node scripts/build.cjs --dev",
-    "test": "node scripts/test.cjs"
+    "test": "node scripts/test.cjs && node scripts/verify-attachment-relocation.cjs"
   },
   "devDependencies": {
     "esbuild": "0.25.12",
