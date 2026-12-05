@@ -36,6 +36,7 @@ for (const file of walkJs(path.join(rootDir, "src"))) {
 // 3. Mock Obsidian & DOM for functional checks
 let mockLang = "zh-CN";
 let mockIsMac = true;
+let shownTreeMenu = null;
 const origLoad = Module._load;
 Module._load = function (req, parent, isMain) {
   if (req === "obsidian") {
@@ -45,7 +46,18 @@ Module._load = function (req, parent, isMain) {
       Notice: class {},
       Modal: class {},
       Setting: class {},
-      Menu: class {},
+      Menu: class {
+        constructor() { this.items = []; }
+        addItem(build) {
+          const item = {
+            setTitle(value) { this.title = value; return this; },
+            setIcon(value) { this.icon = value; return this; },
+            onClick(value) { this.action = value; return this; },
+          };
+          build(item); this.items.push(item); return this;
+        }
+        showAtMouseEvent(event) { this.event = event; shownTreeMenu = this; }
+      },
       setIcon() {},
       TFolder: class {},
       TFile: class {},
@@ -289,6 +301,46 @@ const { VisualSurface } = require(path.join(rootDir, "src/visual-editor/surface.
     assert.strictEqual(treeRowA.classList.contains("is-active"), false);
     assert.strictEqual(treeRowB.classList.contains("is-active"), true);
     assert.strictEqual(mockTree.activeRowEl, treeRowB);
+
+    // Root context actions belong only to tree-list blank space, including after rerenders.
+    const rootTree = Object.create(JDocTreeView.prototype);
+    rootTree.contentEl = perfDom.window.document.createElement('div');
+    rootTree.contentEl.addClass = name => rootTree.contentEl.classList.add(name);
+    rootTree.registerEvent = () => {};
+    const rootListeners = [];
+    rootTree.registerDomEvent = (el, type, callback) => {
+      el.addEventListener(type, callback);
+      rootListeners.push(() => el.removeEventListener(type, callback));
+    };
+    rootTree.app = { vault: { on: () => ({}) }, workspace: { on: () => ({}) } };
+    rootTree.render = () => {};
+    const rootCreations = [];
+    rootTree.handleCreateChild = (parent, kind) => rootCreations.push([parent, kind]);
+    await rootTree.onOpen();
+    const context = target => {
+      shownTreeMenu = null;
+      const event = new perfDom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+      target.dispatchEvent(event);
+      return event;
+    };
+    assert.strictEqual(context(rootTree.listEl).defaultPrevented, true);
+    assert.deepStrictEqual(shownTreeMenu.items.map(item => item.title), ['New document', 'New folder', 'New database']);
+    for (const item of shownTreeMenu.items) item.action();
+    assert.deepStrictEqual(rootCreations, [[null, 'md'], [null, 'folder'], [null, 'jbase']], 'Blank-space actions must target the vault root');
+    const existingRow = rootTree.listEl.createDiv({ cls: 'fe-tree-row' });
+    const existingLabel = existingRow.createSpan({ text: 'Existing note' });
+    assert.strictEqual(context(existingLabel).defaultPrevented, false);
+    assert.strictEqual(shownTreeMenu, null, 'Row descendants must not open a second root menu');
+    const calendarArea = rootTree.contentEl.createDiv({ cls: 'calendar-area' });
+    context(calendarArea);
+    assert.strictEqual(shownTreeMenu, null, 'Areas outside the tree list must not get the root menu');
+    rootTree.listEl.empty();
+    context(rootTree.listEl);
+    assert.ok(shownTreeMenu, 'Rerendering rows must retain blank-space context actions');
+    for (const cleanup of rootListeners) cleanup();
+    context(rootTree.listEl);
+    assert.strictEqual(shownTreeMenu, null);
+    console.log('PASS tree blank-space root context actions, row isolation and lifecycle');
     perfDom.window.close();
     console.log("PASS jdoc performance optimizations");
     console.log("JDOC_ALL_TESTS_OK");

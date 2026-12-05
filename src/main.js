@@ -19,6 +19,7 @@ const { decorateCallouts } = require("./callouts/icons");
 const { registerVisualEditor } = require("./visual-editor");
 const { registerJDocTree } = require("./tree/view");
 const { t } = require("./i18n");
+const { AttachmentRelocator } = require('./attachments/relocation');
 
 const COLORS = {
   "light-gray": "#f2f3f5",
@@ -82,6 +83,8 @@ class JDoc extends Plugin {
     registerReminders(this);
     registerVisualEditor(this);
     registerJDocTree(this);
+    this.attachmentRelocator = new AttachmentRelocator(this);
+    this.attachmentRelocator.register();
     this.registerEditorExtension(this.editorExtension());
     this.registerMarkdownPostProcessor((element, context) => {
       this.readingColumns(element, context);
