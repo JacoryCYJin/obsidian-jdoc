@@ -664,6 +664,172 @@ const { VisualSurface } = require(path.join(rootDir, "src/visual-editor/surface.
       hoverRoot.remove();
       console.log('PASS columns hover background, block accent highlight, and Feishu-style unified handle');
 
+      // Responsive outline push-layout & narrow-screen no-hover behavior
+      const outlineCss = fs.readFileSync(path.join(rootDir, 'src/visual-editor/styles.css'), 'utf8');
+      assert.ok(outlineCss.includes('.fe-rich-view.has-outline-pinned .fe-rich-scroll { padding-left: 256px; }'));
+      assert.ok(/\.fe-rich-scroll\s*\{[^}]*transition:\s*padding-left/.test(outlineCss));
+      assert.ok(outlineCss.includes('.fe-rich-prose span[style*="color"] code { color: inherit; }'));
+      assert.ok(!outlineCss.includes('.fe-rich-source-document .fe-rich-prose span[style*="color"] code'));
+      assert.ok(outlineCss.includes('.fe-rich-prose blockquote > * { opacity: .68; }'));
+      assert.ok(!/\.fe-rich-prose blockquote[^{]*\{[^}]*filter\s*:/.test(outlineCss));
+      assert.ok(outlineCss.includes('var(--fe-outline-active, var(--interactive-accent))'));
+      assert.ok(outlineCss.includes('var(--fe-outline-hover, var(--interactive-accent-hover))'));
+      assert.ok(outlineCss.includes('--fe-outline-active: #00a870;'));
+      assert.ok(outlineCss.includes('--fe-outline-hover: #008858;'));
+
+      // Inline code partial coloring stays inside one unbroken <code> element
+      const codeColorEl = perfDom.window.document.createElement('div');
+      const codeColorEditor = new Editor({
+        element: codeColorEl,
+        extensions: editorExtensions(mockApp, 'note.md'),
+        content: '<p><code>让步：完整从句</code></p>',
+        injectCSS: false,
+      });
+      codeColorEditor.chain().setTextSelection({ from: 3, to: 8 }).setColor('#002FA7').run();
+      assert.strictEqual(codeColorEditor.view.dom.querySelectorAll('code').length, 1, 'partial coloring must not split inline code');
+      const coloredSpan = codeColorEditor.view.dom.querySelector('code > span');
+      assert.ok(coloredSpan && coloredSpan.style.color, 'colored span must reside inside single <code>');
+
+      // Inline code color popover: defaults to red (#C83E37), clicking black applies explicit black, clicking red resets
+      const { openTextColorPopover, closeTextColorPopovers } = require(path.join(rootDir, 'src/visual-editor/toolbar.js'));
+      codeColorEditor.chain().setTextSelection({ from: 1, to: 3 }).run();
+      const colorAnchor = perfDom.window.document.createElement('button');
+      const { popover } = openTextColorPopover(codeColorEditor, colorAnchor);
+      const textBtns = [...popover.querySelectorAll('.fe-rich-color-text-btn')];
+      assert.strictEqual(textBtns[0].classList.contains('is-selected'), false, 'black must not be selected on default red code');
+      assert.strictEqual(textBtns[2].classList.contains('is-selected'), true, 'red must be selected on default red code');
+      textBtns[0].click();
+      assert.strictEqual((codeColorEditor.getAttributes('textStyle').color || '').toLowerCase(), '#1f2329');
+      assert.strictEqual(textBtns[0].classList.contains('is-selected'), true);
+      assert.strictEqual(textBtns[2].classList.contains('is-selected'), false);
+      textBtns[2].click();
+      assert.ok(!codeColorEditor.getAttributes('textStyle').color, 'clicking red on inline code restores default pure Markdown code');
+      assert.strictEqual(textBtns[2].classList.contains('is-selected'), true);
+      closeTextColorPopovers();
+      codeColorEditor.destroy();
+
+      let outlinePaneWidth = 1360;
+      const outlineRoot = perfDom.window.document.createElement('div');
+      outlineRoot.dataset.pageWidth = 'default';
+      Object.defineProperty(outlineRoot, 'clientWidth', { get: () => outlinePaneWidth });
+      const outlineScroller = perfDom.window.document.createElement('div');
+      outlineRoot.appendChild(outlineScroller);
+      const outlineEditorEl = perfDom.window.document.createElement('div');
+      outlineScroller.appendChild(outlineEditorEl);
+      perfDom.window.document.body.appendChild(outlineRoot);
+      const outlineEditor = new Editor({
+        element: outlineEditorEl,
+        extensions: editorExtensions(mockApp, 'note.md'),
+        content: '<h1>第一章</h1><p>正文</p>',
+        injectCSS: false,
+      });
+      let blockHideCalls = 0;
+      const outlineStorage = new Map();
+      const outlineSurface = {
+        root: outlineRoot,
+        scroller: outlineScroller,
+        editor: outlineEditor,
+        view: { file: { basename: '测试笔记' } },
+        app: {
+          loadLocalStorage: key => outlineStorage.get(key) ?? null,
+          saveLocalStorage: (key, val) => outlineStorage.set(key, val),
+        },
+        plugin: { data: { defaultOutlinePinned: true } },
+        blockControls: { hide: () => { blockHideCalls++; } },
+      };
+      const docOutline = new DocumentOutline(outlineSurface);
+      assert.strictEqual(outlineRoot.classList.contains('has-outline-pinned'), true);
+      assert.strictEqual(docOutline.el.classList.contains('is-pinned'), true);
+
+      // Resize wide -> insufficient left gutter (default 800 at 1100px => 150px left space < 248px): preserves global pinned state, marks narrow
+      outlinePaneWidth = 1100;
+      docOutline.updateLayout();
+      assert.strictEqual(outlineRoot.classList.contains('has-outline-pinned'), true);
+      assert.strictEqual(docOutline.el.classList.contains('is-narrow'), true);
+
+      // Collapsing via toggleBtn while narrow collapses and persists globally as '0'
+      docOutline.toggleBtn.dispatchEvent(new perfDom.window.Event('click'));
+      assert.strictEqual(outlineRoot.classList.contains('has-outline-pinned'), false);
+      assert.strictEqual(docOutline.el.classList.contains('is-collapsed'), true);
+      assert.strictEqual(outlineStorage.get('jdoc:outline-pinned'), '0');
+
+      // Hover on rail while left gutter is insufficient must NOT open outline
+      docOutline.rail.dispatchEvent(new perfDom.window.Event('mouseenter'));
+      assert.strictEqual(docOutline.el.classList.contains('is-hover-open'), false);
+
+      // Click on rail while narrow expands, pushes content, and persists globally as '1'
+      const prevHideCalls = blockHideCalls;
+      docOutline.rail.dispatchEvent(new perfDom.window.Event('click'));
+      assert.strictEqual(outlineRoot.classList.contains('has-outline-pinned'), true);
+      assert.strictEqual(docOutline.el.classList.contains('is-pinned'), true);
+      assert.ok(blockHideCalls > prevHideCalls);
+      assert.strictEqual(outlineStorage.get('jdoc:outline-pinned'), '1');
+
+      // Subsequent document opens in narrow pane inherit global pinned ('1') and global collapsed ('0')
+      const docOutlineCopy = new DocumentOutline(outlineSurface);
+      assert.strictEqual(docOutlineCopy.effectivePinned, true);
+      docOutlineCopy.toggleBtn.dispatchEvent(new perfDom.window.Event('click'));
+      assert.strictEqual(outlineStorage.get('jdoc:outline-pinned'), '0');
+      docOutlineCopy.destroy();
+      const docOutlineCollapsedCopy = new DocumentOutline(outlineSurface);
+      assert.strictEqual(docOutlineCollapsedCopy.effectivePinned, false);
+      docOutlineCollapsedCopy.destroy();
+      outlineStorage.set('jdoc:outline-pinned', '1');
+      docOutline.userPinned = true;
+      docOutline.updateLayout();
+      docOutline.toggleBtn.dispatchEvent(new perfDom.window.Event('click'));
+      assert.strictEqual(outlineRoot.classList.contains('has-outline-pinned'), false);
+      assert.strictEqual(docOutline.el.classList.contains('is-collapsed'), true);
+
+      // Wide pageWidth (1060px) at 1180px pane (60px left gutter < 248px) and full width at 1600px both block hover-open when collapsed
+      outlinePaneWidth = 1180;
+      outlineRoot.dataset.pageWidth = 'wide';
+      docOutline.updateLayout();
+      assert.strictEqual(docOutline.tooNarrow, true);
+      docOutline.rail.dispatchEvent(new perfDom.window.Event('mouseenter'));
+      assert.strictEqual(docOutline.el.classList.contains('is-hover-open'), false);
+
+      outlinePaneWidth = 1600;
+      outlineRoot.dataset.pageWidth = 'full';
+      docOutline.updateLayout();
+      assert.strictEqual(docOutline.tooNarrow, true);
+      docOutline.rail.dispatchEvent(new perfDom.window.Event('mouseenter'));
+      assert.strictEqual(docOutline.el.classList.contains('is-hover-open'), false);
+
+      // Returning to default pageWidth with ample left gutter (1360px => 280px) follows global state and allows hover when collapsed
+      outlinePaneWidth = 1360;
+      outlineRoot.dataset.pageWidth = 'default';
+      docOutline.updateLayout();
+      assert.strictEqual(outlineRoot.classList.contains('has-outline-pinned'), false);
+      docOutline.rail.dispatchEvent(new perfDom.window.Event('mouseenter'));
+      assert.strictEqual(docOutline.el.classList.contains('is-hover-open'), true);
+
+      // Expanding/collapsing pinned outline prefers top-visible anchor over straddling block
+      outlineScroller.scrollTop = 320;
+      outlineScroller.getBoundingClientRect = () => ({ top: 100, bottom: 700, height: 600 });
+      const [anchorStraddlingEl, anchorVisibleEl] = outlineEditor.view.dom.children;
+      anchorStraddlingEl.getBoundingClientRect = () => {
+        const straddleShift = outlineRoot.classList.contains('has-outline-pinned') ? 30 : 0;
+        const top = 40 + straddleShift - (outlineScroller.scrollTop - 320);
+        return { top, bottom: top + 110, height: 110 };
+      };
+      anchorVisibleEl.getBoundingClientRect = () => {
+        const reflowShift = outlineRoot.classList.contains('has-outline-pinned') ? 80 : 0;
+        const top = 160 + reflowShift - (outlineScroller.scrollTop - 320);
+        return { top, bottom: top + 40, height: 40 };
+      };
+      docOutline.rail.dispatchEvent(new perfDom.window.Event('click'));
+      assert.strictEqual(outlineRoot.classList.contains('has-outline-pinned'), true);
+      assert.strictEqual(outlineScroller.scrollTop, 400);
+      docOutline.toggleBtn.dispatchEvent(new perfDom.window.Event('click'));
+      assert.strictEqual(outlineRoot.classList.contains('has-outline-pinned'), false);
+      assert.strictEqual(outlineScroller.scrollTop, 320);
+
+      docOutline.destroy();
+      outlineEditor.destroy();
+      outlineRoot.remove();
+      console.log('PASS responsive outline push-layout & narrow-screen no-hover behavior');
+
       // Page top editable title & filename sync (task_27)
       const { renameFileFromTitle } = require(path.join(rootDir, 'src/tree/operations.js'));
       const titleRoot = { path: '', name: '', isRoot: () => true, children: [] };

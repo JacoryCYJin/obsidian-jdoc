@@ -2,7 +2,7 @@ const { Menu, Modal, Setting, setIcon } = require('obsidian');
 const { t, formatShortcut } = require('../i18n');
 
 const TEXT_COLORS = [
-  ['默认', null],
+  ['黑色', null],
   ['石墨灰', '#4B5563'],
   ['朱砂红', '#C83E37'],
   ['落日橙', '#D96B27'],
@@ -11,6 +11,9 @@ const TEXT_COLORS = [
   ['克莱因蓝', '#002FA7'],
   ['鸢尾紫', '#5B3CC4'],
 ];
+
+const CODE_DEFAULT_RED = '#c83e37';
+const CODE_EXPLICIT_BLACK = '#1f2329';
 
 const BG_COLORS = [
   ['无底色', null],
@@ -87,13 +90,18 @@ function openTextColorPopover(editor, anchorOrEvent) {
   const attrs = editor.getAttributes('textStyle') || {};
   let activeColor = (attrs.color || '').toLowerCase();
   let activeBg = (attrs.backgroundColor || '').toLowerCase();
+  const inCode = () => Boolean(editor?.isActive?.('code'));
 
   const textButtons = [];
   const bgButtons = [];
 
   const syncSelected = () => {
+    const codeActive = inCode();
+    const effectiveColor = activeColor || (codeActive ? CODE_DEFAULT_RED : '');
     for (const { btn, color } of textButtons) {
-      const selected = (!color && !activeColor) || (color && activeColor === color.toLowerCase());
+      const selected = !color
+        ? (!codeActive && !effectiveColor) || (codeActive && effectiveColor === CODE_EXPLICIT_BLACK)
+        : effectiveColor === color.toLowerCase();
       btn.classList.toggle('is-selected', Boolean(selected));
       btn.setAttribute('aria-pressed', String(Boolean(selected)));
     }
@@ -117,9 +125,22 @@ function openTextColorPopover(editor, anchorOrEvent) {
       event.preventDefault();
       event.stopPropagation();
       const chain = editor.chain().focus();
-      if (color) chain.setColor(color).run();
-      else chain.unsetColor().run();
-      activeColor = (color || '').toLowerCase();
+      const codeActive = inCode();
+      if (!color) {
+        if (codeActive) {
+          chain.setColor(CODE_EXPLICIT_BLACK).run();
+          activeColor = CODE_EXPLICIT_BLACK;
+        } else {
+          chain.unsetColor().run();
+          activeColor = '';
+        }
+      } else if (codeActive && color.toLowerCase() === CODE_DEFAULT_RED) {
+        chain.unsetColor().run();
+        activeColor = '';
+      } else {
+        chain.setColor(color).run();
+        activeColor = color.toLowerCase();
+      }
       syncSelected();
     });
     textButtons.push({ btn, color });

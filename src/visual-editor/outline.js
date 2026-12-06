@@ -3,7 +3,8 @@ const { createSvgElement } = require('./svg');
 const { t } = require('../i18n');
 
 const STORAGE_KEY = 'jdoc:outline-pinned';
-const PIN_MIN_WIDTH = 1080;
+const OUTLINE_LEFT_SPACE = 248;
+const PAGE_MAX_WIDTHS = { default: 800, wide: 1060 };
 
 function loadPinnedPref(app, defaultPinned = true) {
   try {
@@ -54,6 +55,9 @@ class DocumentOutline {
     this.closeTimer = 0;
     this.rafActive = 0;
     this.rafRefresh = 0;
+    this.anchorRaf = 0;
+    this.scrollAnchor = null;
+    this.anchorTransitionCleanup = null;
     this.lastSignature = '';
     this.items = [];
     this.itemEls = [];
@@ -67,11 +71,21 @@ class DocumentOutline {
     });
     this.rail = this.el.createDiv({
       cls: 'fe-rich-outline-rail',
-      attr: { 'aria-label': t('展开文档目录', 'Expand document outline') },
+      attr: { 'aria-label': t('展开目录', 'Expand outline') },
     });
     for (const widthCls of ['is-w1', 'is-w2', 'is-w3', 'is-w2']) {
       this.rail.createSpan({ cls: `fe-rich-outline-bar ${widthCls}` });
     }
+    this.rail.addEventListener('mousedown', event => event.preventDefault());
+    this.rail.addEventListener('click', event => {
+      event.preventDefault();
+      event.stopPropagation();
+      this.clearCloseTimer();
+      this.hoverOpen = false;
+      this.userPinned = true;
+      savePinnedPref(this.surface.app, true);
+      this.updateLayout();
+    });
 
     this.panel = this.el.createDiv({ cls: 'fe-rich-outline-panel' });
     const header = this.panel.createDiv({ cls: 'fe-rich-outline-header' });
@@ -96,7 +110,10 @@ class DocumentOutline {
     this.tooltipEl.setAttribute('role', 'tooltip');
     doc.body?.appendChild(this.tooltipEl);
 
-    this.onUserScrollInput = () => { this.scrollLockUntil = 0; };
+    this.onUserScrollInput = () => {
+      this.scrollLockUntil = 0;
+      this.cancelScrollAnchor();
+    };
     for (const evt of ['wheel', 'pointerdown', 'touchstart']) {
       surface.scroller?.addEventListener?.(evt, this.onUserScrollInput, { passive: true });
     }
@@ -104,6 +121,7 @@ class DocumentOutline {
     this.listEl.addEventListener('scroll', this.onListScroll, { passive: true });
 
     const onEnter = () => {
+      if (this.tooNarrow) return;
       this.clearCloseTimer();
       if (!this.effectivePinned && !this.hoverOpen) {
         this.hoverOpen = true;
@@ -111,7 +129,7 @@ class DocumentOutline {
       }
     };
     const onLeave = () => {
-      if (this.effectivePinned) return;
+      if (this.effectivePinned || this.tooNarrow) return;
       this.clearCloseTimer();
       this.closeTimer = window.setTimeout(() => {
         this.closeTimer = 0;
@@ -136,14 +154,120 @@ class DocumentOutline {
     }
   }
 
+  cancelScrollAnchor() {
+    if (this.anchorRaf) {
+      window.cancelAnimationFrame(this.anchorRaf);
+      this.anchorRaf = 0;
+    }
+    if (this.anchorTransitionCleanup) {
+      this.anchorTransitionCleanup();
+      this.anchorTransitionCleanup = null;
+    }
+    this.scrollAnchor = null;
+  }
+
+  captureScrollAnchor() {
+    const scroller = this.surface.scroller;
+    const prose = this.surface.editor?.view?.dom;
+    if (!scroller || !prose || (scroller.scrollTop || 0) <= 0) return null;
+    const scrollerRect = scroller.getBoundingClientRect?.();
+    if (!scrollerRect) return null;
+    const children = prose.children;
+    if (!children?.length) return null;
+    const viewportBottom = scrollerRect.bottom > scrollerRect.top
+      ? scrollerRect.bottom
+      : scrollerRect.top + (scroller.clientHeight || 800);
+    let fallback = null;
+    for (let i = 0; i < children.length; i += 1) {
+      const el = children[i];
+      const rect = el.getBoundingClientRect?.();
+      if (!rect || (rect.height <= 0 && rect.bottom <= rect.top)) continue;
+      if (rect.top >= scrollerRect.top - 4 && rect.top < viewportBottom) {
+        return { el, offsetTop: rect.top - scrollerRect.top };
+      }
+      if (!fallback && rect.bottom > scrollerRect.top + 1) {
+        fallback = { el, offsetTop: rect.top - scrollerRect.top };
+      }
+    }
+    return fallback;
+  }
+
+  startScrollAnchor(anchor) {
+    this.cancelScrollAnchor();
+    const scroller = this.surface.scroller;
+    if (!anchor?.el || !scroller) return;
+    this.scrollAnchor = anchor;
+    const adjust = () => {
+      if (this.scrollAnchor !== anchor) return false;
+      if (!anchor.el.isConnected) {
+        this.cancelScrollAnchor();
+        return false;
+      }
+      const scrollerRect = scroller.getBoundingClientRect?.();
+      const elRect = anchor.el.getBoundingClientRect?.();
+      if (!scrollerRect || !elRect) {
+        this.cancelScrollAnchor();
+        return false;
+      }
+      const delta = (elRect.top - scrollerRect.top) - anchor.offsetTop;
+      if (Math.abs(delta) > 0.5) {
+        scroller.scrollTop = Math.max(0, (scroller.scrollTop || 0) + delta);
+      }
+      return true;
+    };
+    if (!adjust()) return;
+    const onTransitionEnd = event => {
+      if (event.target !== scroller || (event.propertyName && event.propertyName !== 'padding-left')) return;
+      adjust();
+      this.cancelScrollAnchor();
+    };
+    scroller.addEventListener?.('transitionend', onTransitionEnd);
+    this.anchorTransitionCleanup = () => scroller.removeEventListener?.('transitionend', onTransitionEnd);
+    const nowFn = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now());
+    const deadline = nowFn() + 320;
+    const scheduleNext = () => {
+      if (this.scrollAnchor !== anchor) return;
+      let sync = true;
+      let ranSync = false;
+      const rafId = window.requestAnimationFrame(() => {
+        this.anchorRaf = 0;
+        if (sync) ranSync = true;
+        if (!adjust()) return;
+        if (!ranSync && nowFn() < deadline && this.scrollAnchor === anchor) {
+          scheduleNext();
+        } else if (ranSync || nowFn() >= deadline) {
+          this.cancelScrollAnchor();
+        }
+      });
+      sync = false;
+      if (!ranSync && this.scrollAnchor === anchor) {
+        this.anchorRaf = rafId;
+      }
+    };
+    scheduleNext();
+  }
+
   updateLayout() {
     const root = this.surface.root;
     const width = root.clientWidth || root.getBoundingClientRect?.().width || 0;
-    this.tooNarrow = width > 0 && width < PIN_MIN_WIDTH;
-    this.effectivePinned = this.userPinned && !this.tooNarrow;
+    const pageWidth = root.dataset?.pageWidth || 'default';
+    const docMaxWidth = PAGE_MAX_WIDTHS[pageWidth];
+    const naturalLeftSpace = docMaxWidth ? Math.max(56, (width - docMaxWidth) / 2) : 56;
+    const wasTooNarrow = this.tooNarrow;
+    const wasEffectivePinned = this.effectivePinned;
+    this.tooNarrow = width > 0 && naturalLeftSpace < OUTLINE_LEFT_SPACE;
+    if (this.tooNarrow && !wasTooNarrow) {
+      this.hoverOpen = false;
+      this.clearCloseTimer();
+      this.hideTooltip();
+    }
+    this.effectivePinned = this.userPinned;
     if (this.effectivePinned) {
       this.clearCloseTimer();
       this.hoverOpen = false;
+    }
+    if (wasEffectivePinned !== this.effectivePinned) {
+      this.surface.blockControls?.hide?.();
     }
 
     if (this.toggleBtn) {
@@ -155,18 +279,15 @@ class DocumentOutline {
         viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', stroke: 'currentColor',
         'stroke-width': 1.6, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true',
       }, paths));
-      let label = t('收起目录', 'Collapse outline');
-      if (!this.effectivePinned) {
-        label = this.tooNarrow && this.userPinned
-          ? t('页面较窄，拉宽后自动常开', 'Pane too narrow; auto-pins when wider')
-          : t('固定目录', 'Pin outline');
-      }
+      const label = this.effectivePinned ? t('收起目录', 'Collapse outline') : t('固定目录', 'Pin outline');
       this.toggleBtn.setAttribute('title', label);
       this.toggleBtn.setAttribute('aria-label', label);
       this.toggleBtn.setAttribute('aria-expanded', String(this.effectivePinned));
     }
 
+    const anchor = wasEffectivePinned !== this.effectivePinned ? this.captureScrollAnchor() : null;
     this.syncClasses();
+    if (anchor) this.startScrollAnchor(anchor);
   }
 
   syncClasses() {
@@ -174,7 +295,8 @@ class DocumentOutline {
     root.classList?.toggle('has-outline-pinned', this.effectivePinned);
     this.el.classList?.toggle('is-pinned', this.effectivePinned);
     this.el.classList?.toggle('is-collapsed', !this.effectivePinned);
-    this.el.classList?.toggle('is-hover-open', !this.effectivePinned && this.hoverOpen);
+    this.el.classList?.toggle('is-narrow', this.tooNarrow);
+    this.el.classList?.toggle('is-hover-open', !this.effectivePinned && !this.tooNarrow && this.hoverOpen);
   }
 
   scheduleRefresh() {
@@ -371,6 +493,7 @@ class DocumentOutline {
 
   destroy() {
     this.clearCloseTimer();
+    this.cancelScrollAnchor();
     if (this.rafActive) {
       window.cancelAnimationFrame(this.rafActive);
       this.rafActive = 0;
@@ -389,4 +512,4 @@ class DocumentOutline {
   }
 }
 
-module.exports = { DocumentOutline, extractVisibleHeadings, PIN_MIN_WIDTH };
+module.exports = { DocumentOutline, extractVisibleHeadings, OUTLINE_LEFT_SPACE, PAGE_MAX_WIDTHS };

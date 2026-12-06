@@ -95,7 +95,7 @@ const SourceInline = Mark.create({
 });
 const MixedBulletList = BulletList.extend({ content: '(listItem|taskItem)+' });
 const MixedOrderedList = OrderedList.extend({ content: '(listItem|taskItem)+' });
-const StyledCode = Code.extend({ excludes: '' });
+const StyledCode = Code.extend({ excludes: '', priority: 1000 });
 const BLOCK_HOVER_KEY = new PluginKey('feBlockHoverHighlight');
 const BlockHoverHighlight = Extension.create({
   name: 'feBlockHoverHighlight',
