@@ -1,6 +1,7 @@
 const { Editor } = require('@tiptap/core');
 const { CellSelection } = require('@tiptap/pm/tables');
-const { TextSelection } = require('@tiptap/pm/state');
+const { DOMParser: PMDOMParser, Slice } = require('@tiptap/pm/model');
+const { NodeSelection, TextSelection } = require('@tiptap/pm/state');
 const { Menu, Notice, setIcon, parseLinktext } = require('obsidian');
 const { editorExtensions } = require('./schema');
 const { DocumentCodec, fingerprint } = require('./codec');
@@ -10,11 +11,35 @@ const { TableInteractions, CELL_BG_COLORS, getTableHeaderState, distributeColumn
 const { DocumentOutline } = require('./outline');
 const { FOLD_KEY } = require('./heading-fold');
 const { openDatePicker } = require('./date-picker');
+const { closeImagePreview } = require('./media');
 const { createBoard } = require('../board/document');
+const { renameFileFromTitle } = require('../tree/operations');
+
+function shouldParsePastedMarkdown(text, html = '') {
+  const raw = String(text || '').replace(/\r\n?/g, '\n');
+  if (!raw.trim()) return false;
+  const hasAtxHeading = /^[ \t]{0,3}#{1,6}[ \t]+\S/m.test(raw);
+  const hasPipeTable = /^[ \t]*\|?.+\|.+\n[ \t]*\|?[ \t]*:?-{2,}:?[ \t]*(?:\|[ \t]*:?-{2,}:?[ \t]*)+\|?[ \t]*$/m.test(raw)
+    || /^[ \t]*\|[^\n]+\|\n[ \t]*\|[ \t]*:?-{2,}:?[ \t]*\|[ \t]*$/m.test(raw);
+  const hasList = /^[ \t]*(?:[*+-]|\d+\.)[ \t]+\S/m.test(raw);
+  const hasFence = /^[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n(?:[\s\S]*?\n)?[ \t]{0,3}\1[ \t]*$/m.test(raw);
+  const hasBlockquote = /^[ \t]{0,3}>[ \t]*\S/m.test(raw);
+  const hasHr = /^[ \t]{0,3}(?:---+|\*\*\*+|___+)[ \t]*$/m.test(raw);
+  const hasInline = /(?<!\*)\*\*(?!\*|\s)[^\n]+?(?<!\s)\*\*(?!\*)|~~(?!\s)[^\n]+?(?<!\s)~~|`[^`\n]+`|\[[^\]\n]+\]\([^)\n]+\)|!?\[\[[^\]\n]+\]\]|==(?!\s)[^\n]+?(?<!\s)==/.test(raw);
+  if (!(hasAtxHeading || hasPipeTable || hasList || hasFence || hasBlockquote || hasHr || hasInline)) return false;
+
+  const htmlStr = String(html || '');
+  if (!htmlStr.trim()) return true;
+  const hasRichHtml = /<(?:table|h[1-6]|ul|ol|blockquote|strong|b|em|i|pre|code)\b|<a\b[^>]*\bhref\s*=/i.test(htmlStr);
+  if (!hasRichHtml) return true;
+
+  const hasBulletBold = /^[ \t]*[*+-][ \t]+\*\*(?!\s)/m.test(raw);
+  return hasPipeTable || hasBulletBold || hasFence || (hasAtxHeading && !/<h[1-6]\b/i.test(htmlStr));
+}
 
 class VisualSurface {
   constructor(view, plugin, source) {
-    this.view = view; this.plugin = plugin; this.app = plugin.app; this.path = view.file.path;
+    this.view = view; this.plugin = plugin; this.app = plugin?.app || view?.app; this.path = view.file.path;
     this.root = view.contentEl; this.root.empty(); this.root.classList.add('fe-rich-view');
     this.codec = new DocumentCodec(this.root.ownerDocument, { sourcePath: this.path });
     const html = this.codec.parse(source);
@@ -22,7 +47,19 @@ class VisualSurface {
     this.status = this.root.createEl('button', { cls: 'fe-rich-save-status', text: '已保存', attr: { type: 'button', 'aria-live': 'polite' } }); this.status.addEventListener('click', () => this.view.conflict && this.view.showConflict());
     this.scroller = this.root.createDiv({ cls: 'fe-rich-scroll' });
     const document = this.scroller.createDiv({ cls: 'fe-rich-document' });
-    const title = document.createEl('h1', { cls: 'fe-rich-document-title', text: view.file.basename });
+    this.titleEl = document.createEl('h1', {
+      cls: 'fe-rich-document-title',
+      text: view.file.basename,
+      attr: {
+        contenteditable: 'true',
+        role: 'textbox',
+        'aria-label': '文档标题',
+        spellcheck: 'false',
+        'data-placeholder': '无标题',
+      },
+    });
+    this.renamingTitle = false;
+    this.setupTitleEditing();
     const mount = document.createDiv({ cls: 'fe-rich-editor' });
     this.floating = this.root.createDiv({ cls: 'fe-rich-floating', attr: { role: 'toolbar', 'aria-label': '选中文字格式' } }); this.floating.hidden = true;
     this.slash = this.root.createDiv({ cls: 'fe-rich-slash', attr: { role: 'listbox', 'aria-label': '插入内容' } }); this.slash.hidden = true; this.slashIndex = 0;
@@ -62,7 +99,7 @@ class VisualSurface {
           },
         },
         handleKeyDown: (_, event) => this.slashKey(event),
-        handlePaste: (_, event) => this.pasteFiles(event),
+        handlePaste: (_, event) => this.pasteFiles(event) || this.pasteMarkdown(event),
         handleDrop: (_, event) => this.pasteFiles(event, true),
       },
       onUpdate: () => { if (!this.loading) { this.setStatus('保存中…'); view.requestSave(); this.updateSlash(); this.outline?.scheduleRefresh(); } },
@@ -101,6 +138,98 @@ class VisualSurface {
   }
 
   get dirty() { return this.serialize() !== this.loadedSource; }
+  setupTitleEditing() {
+    if (!this.titleEl) return;
+    this.titleEl.addEventListener('keydown', event => {
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        void this.commitTitleRename({ focusEditor: true });
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        this.titleEl.textContent = this.view.file?.basename || '';
+        this.titleEl.blur?.();
+      }
+    });
+    this.titleEl.addEventListener('paste', event => {
+      event.preventDefault();
+      const singleLine = (event.clipboardData?.getData('text/plain') || '').replace(/[\r\n]+/g, ' ');
+      const doc = this.root.ownerDocument;
+      if (typeof doc.execCommand === 'function' && doc.execCommand('insertText', false, singleLine)) return;
+      const win = doc.defaultView;
+      const selection = win?.getSelection?.();
+      if (selection && selection.rangeCount > 0) {
+        const range = selection.getRangeAt(0);
+        if (this.titleEl.contains(range.commonAncestorContainer)) {
+          range.deleteContents();
+          const node = doc.createTextNode(singleLine);
+          range.insertNode(node);
+          range.setStartAfter(node);
+          range.collapse(true);
+          selection.removeAllRanges();
+          selection.addRange(range);
+          return;
+        }
+      }
+      this.titleEl.textContent = (this.titleEl.textContent || '') + singleLine;
+    });
+    this.titleEl.addEventListener('blur', () => {
+      void this.commitTitleRename({ focusEditor: false });
+    });
+  }
+  async commitTitleRename({ focusEditor = false } = {}) {
+    if (this.renamingTitle || !this.view?.file || !this.titleEl) {
+      return { ok: true, renamed: false, reason: 'busy' };
+    }
+    this.renamingTitle = true;
+    try {
+      const nextName = (this.titleEl.textContent || '').replace(/[\r\n]+/g, ' ').trim();
+      const currentName = this.view.file.basename || '';
+      if (!nextName) {
+        this.titleEl.textContent = currentName;
+        if (focusEditor && this.editor && !this.editor.isDestroyed) this.editor.commands.focus('start');
+        return { ok: true, renamed: false, reason: 'empty' };
+      }
+      if (nextName === currentName) {
+        this.titleEl.textContent = currentName;
+        if (focusEditor && this.editor && !this.editor.isDestroyed) this.editor.commands.focus('start');
+        return { ok: true, renamed: false, reason: 'unchanged' };
+      }
+      if (this.view.pendingSave) {
+        window.clearTimeout(this.view.pendingSave);
+        this.view.pendingSave = null;
+      }
+      if (typeof this.view.save === 'function') {
+        try {
+          await this.view.save(false);
+        } catch (error) {
+          new Notice('重命名前保存正文失败：' + error.message);
+          this.titleEl.textContent = currentName;
+          return { ok: false, renamed: false, reason: 'save-failed', error };
+        }
+      }
+      const result = await renameFileFromTitle(this.app || this.view?.app, this.plugin, this.view.file, nextName);
+      if (!result.ok || !result.renamed) {
+        this.titleEl.textContent = this.view.file?.basename || currentName;
+      } else {
+        this.syncFile(this.view.file, { forceTitle: true });
+        this.view.leaf?.updateHeader?.();
+      }
+      if (focusEditor && this.editor && !this.editor.isDestroyed) this.editor.commands.focus('start');
+      return result;
+    } finally {
+      this.renamingTitle = false;
+    }
+  }
+  syncFile(file, { forceTitle = false } = {}) {
+    if (!file) return;
+    this.path = file.path;
+    if (this.codec) this.codec.sourcePath = file.path;
+    if (this.titleEl && (forceTitle || this.root?.ownerDocument?.activeElement !== this.titleEl)) {
+      this.titleEl.textContent = file.basename || '';
+    }
+    this.outline?.refresh();
+  }
   serialize() { return this.codec.serialize(this.editor.getJSON()); }
   async flushBoards() { await Promise.all([...this.editor.storage.board.controllers].map(controller => controller.flush())); }
   captureSnapshot() {
@@ -122,7 +251,8 @@ class VisualSurface {
   updateFloating() {
     if (!this.editor || this.editor.isDestroyed) return;
     const selection = this.editor.state.selection;
-    const show = !selection.empty && !(selection instanceof CellSelection) && this.editor.isFocused;
+    const isImageSelection = selection instanceof NodeSelection && selection.node?.type?.name === 'image';
+    const show = !selection.empty && !(selection instanceof CellSelection) && !isImageSelection && this.editor.isFocused;
     this.floating.hidden = !show; if (!show) return;
     const a = this.editor.view.coordsAtPos(selection.from), b = this.editor.view.coordsAtPos(selection.to), box = this.root.getBoundingClientRect();
     this.floating.style.left = `${Math.max(8, Math.min(box.width - this.floating.offsetWidth - 8, (a.left + b.right) / 2 - box.left - this.floating.offsetWidth / 2))}px`;
@@ -210,6 +340,29 @@ class VisualSurface {
   pasteFiles(event, drop = false) {
     const files = [...(drop ? event.dataTransfer?.files || [] : event.clipboardData?.files || [])]; if (!files.length) return false;
     event.preventDefault(); void this.insertFiles(files).catch(error => new Notice('插入附件失败：' + error.message)); return true;
+  }
+
+  pasteMarkdown(event) {
+    if (!this.editor || this.editor.isDestroyed || this.editor.isActive('codeBlock')) return false;
+    const text = event.clipboardData?.getData('text/plain') || '';
+    const html = event.clipboardData?.getData('text/html') || '';
+    if (!shouldParsePastedMarkdown(text, html)) return false;
+    const ownerDoc = this.root.ownerDocument;
+    const rendered = new DocumentCodec(ownerDoc, { sourcePath: this.path }).parseFragment(text);
+    if (!rendered || !rendered.trim()) return false;
+    const Parser = ownerDoc.defaultView?.DOMParser || globalThis.DOMParser;
+    if (typeof Parser !== 'function') return false;
+    const parsedDoc = new Parser().parseFromString(rendered, 'text/html');
+    const pmParser = PMDOMParser.fromSchema(this.editor.schema);
+    const singleParagraph = parsedDoc.body.children.length === 1 && parsedDoc.body.firstElementChild?.tagName === 'P';
+    const { $from, $to } = this.editor.state.selection;
+    const inNonEmptyParagraph = $from.sameParent($to) && $from.parent.isTextblock && $from.parent.type.name !== 'codeBlock' && $from.parent.content.size > 0;
+    const slice = singleParagraph && inNonEmptyParagraph
+      ? pmParser.parseSlice(parsedDoc.body.firstElementChild)
+      : new Slice(pmParser.parse(parsedDoc.body).content, 0, 0);
+    event.preventDefault();
+    this.editor.view.dispatch(this.editor.state.tr.replaceSelection(slice).scrollIntoView());
+    return true;
   }
 
   updateSlash() {
@@ -338,6 +491,7 @@ class VisualSurface {
   }
 
   destroy() {
+    closeImagePreview(this.root.ownerDocument);
     closeTextColorPopovers();
     if (this.scrollFrame) { window.cancelAnimationFrame(this.scrollFrame); this.scrollFrame = 0; }
     this.root.removeEventListener('keydown', this.shortcutListener, true);
@@ -351,4 +505,4 @@ class VisualSurface {
     this.root.classList.remove('fe-rich-view');
   }
 }
-module.exports = { VisualSurface };
+module.exports = { VisualSurface, shouldParsePastedMarkdown };
