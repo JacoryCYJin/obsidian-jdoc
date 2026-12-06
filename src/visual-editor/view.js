@@ -45,6 +45,7 @@ class VisualEditorView extends TextFileView {
   }
   applyPageWidth() {
     this.contentEl.dataset.pageWidth = this.resolvePageWidth();
+    this.surface?.outline?.updateLayout?.();
   }
   async onOpen() {
     this.contentEl.classList.add('fe-rich-view');
@@ -68,11 +69,15 @@ class VisualEditorView extends TextFileView {
       this.plugin.data.pageWidths ||= {};
       this.plugin.data.pageWidths[this.file.path] = width;
       for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
-        if (leaf.view?.file?.path === this.file.path) leaf.view.contentEl.dataset.pageWidth = width;
+        if (leaf.view?.file?.path === this.file.path) {
+          leaf.view.contentEl.dataset.pageWidth = width;
+          leaf.view.surface?.outline?.updateLayout?.();
+        }
       }
     } else {
       this.plugin.data.pageWidth = width;
       this.contentEl.dataset.pageWidth = width;
+      this.surface?.outline?.updateLayout?.();
     }
     void this.plugin.saveData(this.plugin.data);
   }
