@@ -49,6 +49,18 @@ class VisualEditorView extends TextFileView {
   async onOpen() {
     this.contentEl.classList.add('fe-rich-view');
     this.applyPageWidth();
+    this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
+      if (!file || file !== this.file) return;
+      if (oldPath && oldPath !== file.path && this.plugin?.data?.pageWidths
+        && Object.prototype.hasOwnProperty.call(this.plugin.data.pageWidths, oldPath)) {
+        this.plugin.data.pageWidths[file.path] = this.plugin.data.pageWidths[oldPath];
+        delete this.plugin.data.pageWidths[oldPath];
+        void this.plugin.saveData?.(this.plugin.data);
+      }
+      this.applyPageWidth();
+      this.surface?.syncFile(file);
+      this.leaf?.updateHeader?.();
+    }));
   }
   setPageWidth(width) {
     if (!['default', 'wide', 'full'].includes(width)) return;

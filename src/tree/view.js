@@ -18,6 +18,7 @@ class JDocTreeView extends ItemView {
     this.dragSourceId = null;
     this.dropState = null;
     this.refreshTimer = null;
+    this.scrollFadeTimer = null;
     this.previewLeaf = null;
     this.rowByPath = new Map();
     this.activeRowEl = null;
@@ -108,6 +109,14 @@ class JDocTreeView extends ItemView {
 
     this.listEl = this.contentEl.createDiv({ cls: "fe-tree-list", attr: { role: "tree" } });
     this.registerDomEvent(this.listEl, "contextmenu", event => this.openRootMenu(event));
+    this.registerDomEvent(this.listEl, "scroll", () => {
+      this.listEl?.classList?.add("is-scrolling");
+      window.clearTimeout(this.scrollFadeTimer);
+      this.scrollFadeTimer = window.setTimeout(() => {
+        this.scrollFadeTimer = null;
+        this.listEl?.classList?.remove("is-scrolling");
+      }, 800);
+    }, { passive: true });
 
     const scheduleRender = () => {
       window.clearTimeout(this.refreshTimer);
@@ -133,6 +142,9 @@ class JDocTreeView extends ItemView {
 
   async onClose() {
     window.clearTimeout(this.refreshTimer);
+    window.clearTimeout(this.scrollFadeTimer);
+    this.scrollFadeTimer = null;
+    this.listEl?.classList?.remove("is-scrolling");
   }
 
   persistExpanded() {
@@ -198,7 +210,7 @@ class JDocTreeView extends ItemView {
       this.render();
     }
     const row = this.listEl?.querySelector(`.fe-tree-row[data-file-path="${CSS.escape(active.path)}"]`);
-    row?.scrollIntoView({ block: "center", behavior: "smooth" });
+    row?.scrollIntoView({ block: "center", inline: "nearest", behavior: "smooth" });
   }
 
   async handleCreateChild(parentNode, kind) {
@@ -309,11 +321,13 @@ class JDocTreeView extends ItemView {
   render() {
     if (!this.listEl) return;
     const scrollTop = this.listEl.scrollTop;
+    const scrollLeft = this.listEl.scrollLeft;
     this.nodes = buildTreeNodes(this.app.vault.getRoot(), this.plugin.data.treeOrder || {}, this.mode, this.plugin.data.treeHidden);
     const activePath = this.app.workspace.getActiveFile()?.path || "";
     this.rowByPath = new Map();
     this.activeRowEl = null;
     this.listEl.empty();
+    const contentEl = this.listEl.createDiv({ cls: "fe-tree-content" });
 
     const renderList = (nodes, depth) => {
       for (const node of nodes) {
@@ -323,7 +337,7 @@ class JDocTreeView extends ItemView {
         const isActive = !!activePath && node.file?.path === activePath;
         const isPinned = this.isPinned(node);
 
-        const row = this.listEl.createDiv({
+        const row = contentEl.createDiv({
           cls: `fe-tree-row ${isActive ? "is-active" : ""} ${isPinned ? "is-pinned" : ""} is-kind-${node.kind}`,
           attr: { role: "treeitem", "aria-expanded": canExpand ? String(isExpanded) : undefined, tabindex: "0" },
         });
@@ -464,6 +478,7 @@ class JDocTreeView extends ItemView {
 
     renderList(this.nodes, 0);
     this.listEl.scrollTop = scrollTop;
+    this.listEl.scrollLeft = scrollLeft;
   }
 }
 

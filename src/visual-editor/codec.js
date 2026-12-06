@@ -80,6 +80,43 @@ function footnoteDefinitionToken(source) {
   return { type: 'feFootnoteDefinition', raw, id: first[1], body };
 }
 
+function findStrongClose(source) {
+  let i = 2;
+  while (i < source.length) {
+    const ch = source[i];
+    if (ch === '\\') { i += 2; continue; }
+    if (ch === '\n' && source[i + 1] === '\n') return -1;
+    if (ch === '\r' && source[i + 1] === '\n' && source[i + 2] === '\r' && source[i + 3] === '\n') return -1;
+    if (ch === '`') {
+      let ticks = 1;
+      while (source[i + ticks] === '`') ticks++;
+      const delim = '`'.repeat(ticks);
+      let j = i + ticks;
+      let matched = -1;
+      while (j < source.length) {
+        const next = source.indexOf(delim, j);
+        if (next < 0) break;
+        const beforeOk = next === 0 || source[next - 1] !== '`';
+        const afterOk = source[next + ticks] !== '`';
+        if (beforeOk && afterOk) { matched = next + ticks; break; }
+        j = next + 1;
+      }
+      i = matched > 0 ? matched : i + ticks;
+      continue;
+    }
+    if (ch === '*' && source[i + 1] === '*') {
+      let run = 2;
+      while (source[i + run] === '*') run++;
+      const closePos = i + run - 2;
+      if (closePos > 2 && !/\s/.test(source[closePos - 1])) return closePos;
+      i += run;
+      continue;
+    }
+    i++;
+  }
+  return -1;
+}
+
 const markdown = new Marked({ gfm: true, breaks: false, extensions: [
   { name: 'feBoard', level: 'block', start: source => source.search(/^!\[\[[^\]\n]+\.excalidraw(?:\|[^\]\n]*)?\]\]/m), tokenizer(source) {
     const match = source.match(/^!\[\[([^\]\n|]+\.excalidraw)(?:\|[^\]\n]*)?\]\][ \t]*(?:\n|$)/);
@@ -95,6 +132,15 @@ const markdown = new Marked({ gfm: true, breaks: false, extensions: [
   { name: 'feHighlight', level: 'inline', start: source => source.indexOf('=='), tokenizer(source) {
     const match = source.match(/^==(?!\s)([^\n]+?)(?<!\s)==/);
     if (match) return { type: 'feHighlight', raw: match[0], tokens: this.lexer.inlineTokens(match[1]) };
+  } },
+  { name: 'feStrong', level: 'inline', start: source => source.indexOf('**'), tokenizer(source) {
+    if (!source.startsWith('**') || source.startsWith('***')) return;
+    if (source.length < 5 || /\s/.test(source[2])) return;
+    const close = findStrongClose(source);
+    if (close < 0) return;
+    const inner = source.slice(2, close);
+    if (!inner || !inner.trim()) return;
+    return { type: 'strong', raw: source.slice(0, close + 2), text: inner, tokens: this.lexer.inlineTokens(inner) };
   } },
   { name: 'feWiki', level: 'inline', start: source => source.indexOf('[['), tokenizer(source) {
     const match = source.match(/^(!?)\[\[([^\]\n]+)\]\]/);
@@ -135,19 +181,32 @@ class DocumentCodec {
     this.prefix = '';
     this.sources = new Map();
     this.counter = 0;
+    this.trackSources = true;
     this.baseline = null;
     this.unsupported = [];
     this.rootTokens = []; this.rootBody = '';
   }
 
   parse(source) {
+    this.trackSources = true;
     this.original = source;
     this.sources.clear(); this.counter = 0; this.unsupported = []; this.rootTokens = []; this.rootBody = source;
     this.prefix = source.match(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n)*/)?.[0] || '';
     return this.blocks(source.slice(this.prefix.length), true);
   }
 
+  parseFragment(source) {
+    const prevTrack = this.trackSources;
+    this.trackSources = false;
+    try {
+      return this.blocks(String(source ?? '').replace(/\r\n?/g, '\n'), false);
+    } finally {
+      this.trackSources = prevTrack;
+    }
+  }
+
   remember(raw, token) {
+    if (!this.trackSources) return '';
     const id = `s${++this.counter}`;
     this.sources.set(id, { raw });
     if (token) token.sourceId = id;
@@ -161,6 +220,7 @@ class DocumentCodec {
   }
 
   inline(tokens, inHtml = false) {
+    const skipTrack = inHtml || !this.trackSources;
     const list = tokens || [];
     const output = [];
     for (let index = 0; index < list.length; index++) {
@@ -171,7 +231,7 @@ class DocumentCodec {
         if (tagMatch) {
           const isClose = tagMatch[1] === '/', tagName = tagMatch[2].toLowerCase();
           if (tagName === 'br') {
-            const attr = inHtml ? '' : ` data-fe-inline-id="${this.rememberInline(raw)}"`;
+            const attr = skipTrack ? '' : ` data-fe-inline-id="${this.rememberInline(raw)}"`;
             output.push(`<br${attr}>`);
             continue;
           }
@@ -190,7 +250,7 @@ class DocumentCodec {
               const fullRaw = slice.map(item => item.raw || '').join('');
               const innerHtml = this.inline(list.slice(index + 1, end), true);
               const paired = raw + innerHtml + (list[end].raw || '');
-              if (tagName === 'p' || inHtml) output.push(paired);
+              if (tagName === 'p' || skipTrack) output.push(paired);
               else output.push(`<span data-fe-inline-id="${this.rememberInline(fullRaw)}">${paired}</span>`);
               index = end;
               continue;
@@ -199,18 +259,18 @@ class DocumentCodec {
           output.push(raw);
           continue;
         }
-        const attr = inHtml ? '' : ` data-fe-inline-id="${this.rememberInline(raw)}"`;
-        output.push(inHtml ? escapeHTMLText(raw) : `<span${attr}>${escapeHTMLText(raw)}</span>`);
+        const attr = skipTrack ? '' : ` data-fe-inline-id="${this.rememberInline(raw)}"`;
+        output.push(skipTrack ? escapeHTMLText(raw) : `<span${attr}>${escapeHTMLText(raw)}</span>`);
         continue;
       }
-      const attr = inHtml ? '' : ` data-fe-inline-id="${this.rememberInline(raw)}"`;
+      const attr = skipTrack ? '' : ` data-fe-inline-id="${this.rememberInline(raw)}"`;
       switch (token.type) {
         case 'text': {
           const content = token.tokens ? this.inline(token.tokens, inHtml) : escapeHTMLText(token.text || '').split('\n').join(`<br data-fe-soft="true"${attr}>`);
-          output.push(inHtml ? content : `<span${attr}>${content}</span>`);
+          output.push(skipTrack ? content : `<span${attr}>${content}</span>`);
           break;
         }
-        case 'escape': output.push(inHtml ? escapeHTMLText(token.text || '') : `<span${attr}>${escapeHTMLText(token.text || '')}</span>`); break;
+        case 'escape': output.push(skipTrack ? escapeHTMLText(token.text || '') : `<span${attr}>${escapeHTMLText(token.text || '')}</span>`); break;
         case 'strong': output.push(`<strong${attr}>${this.inline(token.tokens, inHtml)}</strong>`); break;
         case 'em': output.push(`<em${attr}>${this.inline(token.tokens, inHtml)}</em>`); break;
         case 'del': output.push(`<del${attr}>${this.inline(token.tokens, inHtml)}</del>`); break;
@@ -325,7 +385,8 @@ class DocumentCodec {
         const nodes = parsed ? [...parsed.body.children] : [];
         if (nodes.length === 1 && ['P', 'IMG'].includes(nodes[0].tagName) && !nodes[0].querySelector('script,iframe,style')) {
           const imported = this.document.importNode(nodes[0], true);
-          imported.setAttribute('data-fe-source-id', attr.match(/"(.*?)"/)[1]);
+          const sourceId = attr.match(/"(.*?)"/)?.[1];
+          if (sourceId) imported.setAttribute('data-fe-source-id', sourceId);
           if (imported.tagName === 'P' && !imported.textContent.trim()) { imported.textContent = ''; imported.setAttribute('data-fe-empty', 'true'); }
           const serialized = typeof Serializer === 'function' ? new Serializer().serializeToString(imported) : '';
           return serialized.replace(/ xmlns="http:\/\/www\.w3\.org\/1999\/xhtml"/g, '');
@@ -451,7 +512,10 @@ class DocumentCodec {
       }
       case 'image': case 'inlineImage': {
         const src = attrs.source || attrs.src || '';
-        if (attrs.width) return `<img src="${escapeHTML(src)}" data-fe-src="${escapeHTML(src)}" alt="${escapeHTML(attrs.alt || '')}"${attrs.title ? ` title="${escapeHTML(attrs.title)}"` : ''} width="${Number(attrs.width)}">`;
+        const align = node.type === 'image' && ['center', 'right'].includes(attrs.sourceAlign) ? attrs.sourceAlign : null;
+        if (attrs.width || align) {
+          return `<img src="${escapeHTML(src)}" data-fe-src="${escapeHTML(src)}" alt="${escapeHTML(attrs.alt || '')}"${attrs.title ? ` title="${escapeHTML(attrs.title)}"` : ''}${attrs.width ? ` width="${Number(attrs.width)}"` : ''}${align ? ` data-fe-image-align="${align}"` : ''}>`;
+        }
         return markdownImage(attrs);
       }
       case 'table': return this.renderTable(node);

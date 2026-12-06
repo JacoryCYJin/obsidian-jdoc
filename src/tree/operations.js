@@ -1,6 +1,99 @@
 const { Notice, TFolder, normalizePath } = require("obsidian");
 const { buildTreeNodes, parentKeyFor } = require("./model");
 
+const INVALID_FILENAME_RE = /[\\/:*?"<>|]/;
+
+function safeParentKey(folder) {
+  if (!folder || folder.path === "/" || folder.path === "" || folder.isRoot?.()) return "";
+  return folder.path || "";
+}
+
+function migratePageWidths(plugin, oldPath, newPath, isFolderPrefix = false) {
+  const pageWidths = plugin?.data?.pageWidths;
+  if (!pageWidths || !oldPath || !newPath || oldPath === newPath) return false;
+  let changed = false;
+  if (Object.prototype.hasOwnProperty.call(pageWidths, oldPath)) {
+    pageWidths[newPath] = pageWidths[oldPath];
+    delete pageWidths[oldPath];
+    changed = true;
+  }
+  if (isFolderPrefix) {
+    const prefix = `${oldPath}/`;
+    for (const key of Object.keys(pageWidths)) {
+      if (key.startsWith(prefix)) {
+        pageWidths[`${newPath}/${key.slice(prefix.length)}`] = pageWidths[key];
+        delete pageWidths[key];
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
+function readSiblingKeys(app, plugin, parentKey, mode = "wiki") {
+  const treeOrder = ensureTreeOrder(plugin);
+  const parentFolder = parentKey ? app.vault.getAbstractFileByPath?.(parentKey) : app.vault.getRoot?.();
+  if (parentFolder instanceof TFolder) {
+    return currentSiblingOrder(app, plugin, parentKey, mode);
+  }
+  return Array.isArray(treeOrder[parentKey]) ? [...treeOrder[parentKey]] : null;
+}
+
+function updateTreeOrderAfterRename(plugin, parentKey, siblingsBefore, oldSortKey, newSortKey, oldFolderPath, newFolderPath) {
+  if (!plugin?.data) return false;
+  const treeOrder = ensureTreeOrder(plugin);
+  let changed = false;
+  if (oldFolderPath && newFolderPath && oldFolderPath !== newFolderPath
+    && Object.prototype.hasOwnProperty.call(treeOrder, oldFolderPath)) {
+    treeOrder[newFolderPath] = treeOrder[oldFolderPath];
+    delete treeOrder[oldFolderPath];
+    changed = true;
+  }
+  if (Array.isArray(siblingsBefore) && oldSortKey && newSortKey) {
+    const nextSiblings = siblingsBefore.map(k => (k === oldSortKey ? newSortKey : k));
+    treeOrder[parentKey] = [...new Set(nextSiblings)];
+    changed = true;
+  }
+  return changed;
+}
+
+function resolveFolderNoteForFile(app, file) {
+  const parentKey = safeParentKey(file.parent);
+  if (file.extension === "md" || file.extension === "j-base") {
+    const siblingFolder = app.vault.getAbstractFileByPath?.(joinPath(parentKey, file.basename));
+    if (siblingFolder instanceof TFolder) {
+      return {
+        isFolderNote: true,
+        folderNoteStyle: "sibling",
+        folder: siblingFolder,
+        parentKey,
+        sortKey: siblingFolder.name,
+      };
+    }
+    if (file.parent instanceof TFolder && !file.parent.isRoot?.() && file.parent.name === file.basename) {
+      const outerParentKey = safeParentKey(file.parent.parent);
+      const outerMd = app.vault.getAbstractFileByPath?.(joinPath(outerParentKey, `${file.parent.name}.md`));
+      const outerBase = app.vault.getAbstractFileByPath?.(joinPath(outerParentKey, `${file.parent.name}.j-base`));
+      if (!outerMd && !outerBase) {
+        return {
+          isFolderNote: true,
+          folderNoteStyle: "inside",
+          folder: file.parent,
+          parentKey: outerParentKey,
+          sortKey: file.parent.name,
+        };
+      }
+    }
+  }
+  return {
+    isFolderNote: false,
+    folderNoteStyle: null,
+    folder: null,
+    parentKey,
+    sortKey: file.name,
+  };
+}
+
 function joinPath(dir, name) {
   return dir ? normalizePath(`${dir}/${name}`) : normalizePath(name);
 }
@@ -204,67 +297,124 @@ async function createChildItem(app, plugin, parentNode, kind = "md", mode = "wik
   return { file, expandedId: destKey || null };
 }
 
-async function renameTreeNode(app, plugin, node, nextBaseName, mode = "wiki") {
-  const clean = nextBaseName.trim().replace(/[\\/:*?"<>|]/g, "");
-  if (!clean || clean === node.name) return false;
-  const parentKey = node.parentKey;
-  const siblings = currentSiblingOrder(app, plugin, parentKey, mode);
+async function performRename(app, plugin, target, clean, mode = "wiki") {
+  const { isFolderNote, folderNoteStyle, folder, file, parentKey, sortKey, kind } = target;
+  const siblingsBefore = readSiblingKeys(app, plugin, parentKey, mode);
 
-  if (node.isFolderNote && node.folder && node.file) {
+  if (isFolderNote && folder && file) {
+    const oldFolderPath = folder.path;
+    const oldFilePath = file.path;
     const newFolderPath = joinPath(parentKey, clean);
-    const ext = `.${node.file.extension}`;
-    const newFilePath = node.folderNoteStyle === "sibling"
+    const ext = file.extension ? `.${file.extension}` : "";
+    const newFilePath = folderNoteStyle === "sibling"
       ? joinPath(parentKey, `${clean}${ext}`)
-      : joinPath(node.folder.path, `${clean}${ext}`);
-    if (app.vault.getAbstractFileByPath(newFolderPath) || app.vault.getAbstractFileByPath(newFilePath)) {
+      : joinPath(oldFolderPath, `${clean}${ext}`);
+    const finalFilePath = folderNoteStyle === "sibling"
+      ? newFilePath
+      : joinPath(newFolderPath, `${clean}${ext}`);
+    const existingFolder = app.vault.getAbstractFileByPath?.(newFolderPath);
+    const existingFile = app.vault.getAbstractFileByPath?.(finalFilePath);
+    if ((existingFolder && existingFolder !== folder) || (existingFile && existingFile !== file)) {
       new Notice(`已存在同名项目「${clean}」。`);
-      return false;
+      return { ok: false, renamed: false, reason: "duplicate" };
     }
-    if (node.folderNoteStyle === "sibling") {
-      await app.fileManager.renameFile(node.folder, newFolderPath);
-      await app.fileManager.renameFile(node.file, newFilePath);
-    } else {
-      await app.fileManager.renameFile(node.file, newFilePath);
-      await app.fileManager.renameFile(node.folder, newFolderPath);
+    try {
+      if (folderNoteStyle === "sibling") {
+        await app.fileManager.renameFile(folder, newFolderPath);
+        await app.fileManager.renameFile(file, newFilePath);
+      } else {
+        await app.fileManager.renameFile(file, newFilePath);
+        await app.fileManager.renameFile(folder, newFolderPath);
+      }
+    } catch (error) {
+      new Notice("重命名失败：" + error.message);
+      return { ok: false, renamed: false, reason: "error", error };
     }
-    const treeOrder = ensureTreeOrder(plugin);
-    if (treeOrder[node.folder.path]) {
-      treeOrder[newFolderPath] = treeOrder[node.folder.path];
-      delete treeOrder[node.folder.path];
+    const orderChanged = updateTreeOrderAfterRename(plugin, parentKey, siblingsBefore, sortKey, clean, oldFolderPath, newFolderPath);
+    const widthFolderChanged = migratePageWidths(plugin, oldFolderPath, newFolderPath, true);
+    const widthFileChanged = migratePageWidths(plugin, oldFilePath, finalFilePath, false);
+    if ((orderChanged || widthFolderChanged || widthFileChanged) && typeof plugin?.saveData === "function") {
+      await plugin.saveData(plugin.data);
     }
-    await saveOrderForParent(plugin, parentKey, siblings.map(k => (k === node.sortKey ? clean : k)));
-    return true;
+    return { ok: true, renamed: true, reason: "renamed", oldPath: oldFilePath, newPath: finalFilePath };
   }
 
-  if (node.folder) {
+  if (folder) {
+    const oldFolderPath = folder.path;
     const newFolderPath = joinPath(parentKey, clean);
-    if (app.vault.getAbstractFileByPath(newFolderPath)) {
+    const existing = app.vault.getAbstractFileByPath?.(newFolderPath);
+    if (existing && existing !== folder) {
       new Notice(`已存在同名文件夹「${clean}」。`);
-      return false;
+      return { ok: false, renamed: false, reason: "duplicate" };
     }
-    await app.fileManager.renameFile(node.folder, newFolderPath);
-    const treeOrder = ensureTreeOrder(plugin);
-    if (treeOrder[node.folder.path]) {
-      treeOrder[newFolderPath] = treeOrder[node.folder.path];
-      delete treeOrder[node.folder.path];
+    try {
+      await app.fileManager.renameFile(folder, newFolderPath);
+    } catch (error) {
+      new Notice("重命名失败：" + error.message);
+      return { ok: false, renamed: false, reason: "error", error };
     }
-    await saveOrderForParent(plugin, parentKey, siblings.map(k => (k === node.sortKey ? clean : k)));
-    return true;
+    const orderChanged = updateTreeOrderAfterRename(plugin, parentKey, siblingsBefore, sortKey, clean, oldFolderPath, newFolderPath);
+    const widthChanged = migratePageWidths(plugin, oldFolderPath, newFolderPath, true);
+    if ((orderChanged || widthChanged) && typeof plugin?.saveData === "function") {
+      await plugin.saveData(plugin.data);
+    }
+    return { ok: true, renamed: true, reason: "renamed", oldPath: oldFolderPath, newPath: newFolderPath };
   }
 
-  if (node.file) {
-    const ext = node.file.extension ? `.${node.file.extension}` : "";
-    const newFileName = node.kind === "md" || node.kind === "jbase" ? `${clean}${ext}` : clean;
+  if (file) {
+    const oldFilePath = file.path;
+    const ext = file.extension ? `.${file.extension}` : "";
+    const newFileName = kind === "md" || kind === "jbase" ? `${clean}${ext}` : clean;
     const newFilePath = joinPath(parentKey, newFileName);
-    if (app.vault.getAbstractFileByPath(newFilePath)) {
+    const existing = app.vault.getAbstractFileByPath?.(newFilePath);
+    if (existing && existing !== file) {
       new Notice(`已存在同名文件「${newFileName}」。`);
-      return false;
+      return { ok: false, renamed: false, reason: "duplicate" };
     }
-    await app.fileManager.renameFile(node.file, newFilePath);
-    await saveOrderForParent(plugin, parentKey, siblings.map(k => (k === node.sortKey ? newFileName : k)));
-    return true;
+    try {
+      await app.fileManager.renameFile(file, newFilePath);
+    } catch (error) {
+      new Notice("重命名失败：" + error.message);
+      return { ok: false, renamed: false, reason: "error", error };
+    }
+    const orderChanged = updateTreeOrderAfterRename(plugin, parentKey, siblingsBefore, sortKey, newFileName, null, null);
+    const widthChanged = migratePageWidths(plugin, oldFilePath, newFilePath, false);
+    if ((orderChanged || widthChanged) && typeof plugin?.saveData === "function") {
+      await plugin.saveData(plugin.data);
+    }
+    return { ok: true, renamed: true, reason: "renamed", oldPath: oldFilePath, newPath: newFilePath };
   }
-  return false;
+
+  return { ok: false, renamed: false, reason: "invalid" };
+}
+
+async function renameFileFromTitle(app, plugin, file, nextBaseName) {
+  if (!file) return { ok: false, renamed: false, reason: "invalid" };
+  const trimmed = String(nextBaseName ?? "").trim();
+  if (!trimmed) return { ok: true, renamed: false, reason: "empty" };
+  if (INVALID_FILENAME_RE.test(trimmed) || trimmed === "." || trimmed === "..") {
+    new Notice('文件名不能包含 \\ / : * ? " < > | 等字符。');
+    return { ok: false, renamed: false, reason: "invalid" };
+  }
+  if (trimmed === file.basename) return { ok: true, renamed: false, reason: "unchanged" };
+  const info = resolveFolderNoteForFile(app, file);
+  const kind = file.extension === "j-base" ? "jbase" : file.extension === "md" ? "md" : "file";
+  return performRename(app, plugin, { ...info, file, kind }, trimmed, "wiki");
+}
+
+async function renameTreeNode(app, plugin, node, nextBaseName, mode = "wiki") {
+  const clean = String(nextBaseName ?? "").trim().replace(INVALID_FILENAME_RE, "");
+  if (!clean || clean === node.name) return false;
+  const result = await performRename(app, plugin, {
+    isFolderNote: node.isFolderNote,
+    folderNoteStyle: node.folderNoteStyle,
+    folder: node.folder,
+    file: node.file,
+    parentKey: node.parentKey,
+    sortKey: node.sortKey,
+    kind: node.kind,
+  }, clean, mode);
+  return result.renamed;
 }
 
 async function deleteTreeNode(app, node) {
@@ -281,6 +431,7 @@ module.exports = {
   moveNode,
   createChildItem,
   renameTreeNode,
+  renameFileFromTitle,
   deleteTreeNode,
   convertFolderToWikiDoc,
   upgradeLeafToFolderNote,

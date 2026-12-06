@@ -37,32 +37,41 @@ for (const file of walkJs(path.join(rootDir, "src"))) {
 let mockLang = "zh-CN";
 let mockIsMac = true;
 let shownTreeMenu = null;
+const MockNotice = class {};
+const MockModal = class {};
+const MockSetting = class {};
+const MockTFolder = class {};
+const MockTFile = class {};
+const MockTextFileView = class { constructor(leaf) { this.leaf = leaf; this.contentEl = {}; } registerEvent() {} };
+const MockItemView = class { constructor(leaf) { this.leaf = leaf; } };
+const MockMenu = class {
+  constructor() { this.items = []; }
+  addItem(build) {
+    const item = {
+      setTitle(value) { this.title = value; return this; },
+      setIcon(value) { this.icon = value; return this; },
+      onClick(value) { this.action = value; return this; },
+    };
+    build(item); this.items.push(item); return this;
+  }
+  showAtMouseEvent(event) { this.event = event; shownTreeMenu = this; }
+};
 const origLoad = Module._load;
 Module._load = function (req, parent, isMain) {
   if (req === "obsidian") {
     return {
       getLanguage: () => mockLang,
       Platform: { get isMac() { return mockIsMac; } },
-      Notice: class {},
-      Modal: class {},
-      Setting: class {},
-      Menu: class {
-        constructor() { this.items = []; }
-        addItem(build) {
-          const item = {
-            setTitle(value) { this.title = value; return this; },
-            setIcon(value) { this.icon = value; return this; },
-            onClick(value) { this.action = value; return this; },
-          };
-          build(item); this.items.push(item); return this;
-        }
-        showAtMouseEvent(event) { this.event = event; shownTreeMenu = this; }
-      },
+      Notice: MockNotice,
+      Modal: MockModal,
+      Setting: MockSetting,
+      Menu: MockMenu,
       setIcon() {},
-      TFolder: class {},
-      TFile: class {},
-      TextFileView: class { constructor(leaf) { this.leaf = leaf; this.contentEl = {}; } },
-      ItemView: class { constructor(leaf) { this.leaf = leaf; } },
+      normalizePath: value => value.replace(/\/+/g, '/').replace(/^\/|\/$/g, ''),
+      TFolder: MockTFolder,
+      TFile: MockTFile,
+      TextFileView: MockTextFileView,
+      ItemView: MockItemView,
       resolveSubpath: () => null,
     };
   }
@@ -335,12 +344,431 @@ const { VisualSurface } = require(path.join(rootDir, "src/visual-editor/surface.
     context(calendarArea);
     assert.strictEqual(shownTreeMenu, null, 'Areas outside the tree list must not get the root menu');
     rootTree.listEl.empty();
+    const blankContent = rootTree.listEl.createDiv({ cls: 'fe-tree-content' });
+    context(blankContent);
+    assert.ok(shownTreeMenu, 'Blank area of .fe-tree-content must also trigger the root menu');
+    rootTree.listEl.empty();
     context(rootTree.listEl);
     assert.ok(shownTreeMenu, 'Rerendering rows must retain blank-space context actions');
+
+    // Tree horizontal/vertical scroll preservation, .fe-tree-content wrapper, is-scrolling toggle & revealActiveFile inline:'nearest'
+    const scrollTree = new JDocTreeView({}, { data: {} });
+    scrollTree.contentEl = perfDom.window.document.createElement('div');
+    scrollTree.contentEl.addClass = name => scrollTree.contentEl.classList.add(name);
+    scrollTree.registerEvent = () => {};
+    scrollTree.registerDomEvent = (el, type, callback, opts) => {
+      el.addEventListener(type, callback, opts);
+      rootListeners.push(() => el.removeEventListener(type, callback, opts));
+    };
+    const mockFile = { path: 'deep/long-document-name.md', name: 'long-document-name.md', basename: 'long-document-name', extension: 'md' };
+    Object.setPrototypeOf(mockFile, require('obsidian').TFile.prototype);
+    const mockRootFolder = {
+      path: '',
+      name: '',
+      isRoot: () => true,
+      children: [mockFile],
+    };
+    scrollTree.app = {
+      vault: { on: () => ({}), getRoot: () => mockRootFolder },
+      workspace: { on: () => ({}), getActiveFile: () => mockFile },
+    };
+    await scrollTree.onOpen();
+    const contentWrapper = scrollTree.listEl.querySelector('.fe-tree-content');
+    assert.ok(contentWrapper, 'render() must wrap tree rows inside .fe-tree-content');
+    assert.ok(contentWrapper.querySelector('.fe-tree-row'), 'rows must be inside .fe-tree-content');
+
+    scrollTree.listEl.scrollTop = 140;
+    scrollTree.listEl.scrollLeft = 75;
+    scrollTree.render();
+    assert.strictEqual(scrollTree.listEl.scrollTop, 140, 'render() must preserve scrollTop');
+    assert.strictEqual(scrollTree.listEl.scrollLeft, 75, 'render() must preserve scrollLeft');
+
+    scrollTree.listEl.dispatchEvent(new perfDom.window.Event('scroll'));
+    assert.strictEqual(scrollTree.listEl.classList.contains('is-scrolling'), true, 'scroll must toggle .is-scrolling');
+    assert.ok(scrollTree.scrollFadeTimer !== null);
+    await scrollTree.onClose();
+    assert.strictEqual(scrollTree.scrollFadeTimer, null, 'onClose must clear scroll fade timer');
+    assert.strictEqual(scrollTree.listEl.classList.contains('is-scrolling'), false, 'onClose must clear .is-scrolling');
+
+    let scrollIntoViewArgs = null;
+    const prevCSS = global.CSS;
+    global.CSS = { escape: value => value };
+    try {
+      const targetRow = scrollTree.listEl.querySelector('.fe-tree-row');
+      targetRow.scrollIntoView = opts => { scrollIntoViewArgs = opts; };
+      scrollTree.revealActiveFile();
+      assert.deepStrictEqual(scrollIntoViewArgs, { block: 'center', inline: 'nearest', behavior: 'smooth' });
+    } finally {
+      if (prevCSS === undefined) delete global.CSS;
+      else global.CSS = prevCSS;
+    }
+
     for (const cleanup of rootListeners) cleanup();
     context(rootTree.listEl);
     assert.strictEqual(shownTreeMenu, null);
-    console.log('PASS tree blank-space root context actions, row isolation and lifecycle');
+    console.log('PASS tree blank-space root context actions, row isolation, scroll wrapper and lifecycle');
+
+    // Drag block right into columns (hit-zone classification, atomic transactions, undo & codec round-trip)
+    const { Editor } = require('@tiptap/core');
+    const { editorExtensions } = require(path.join(rootDir, 'src/visual-editor/schema.js'));
+    const { BlockControls, resolveBlockDropTarget, applyColumnRightDrop } = require(path.join(rootDir, 'src/visual-editor/block-controls.js'));
+    const prevGlobals = Object.fromEntries(['window', 'document', 'navigator', 'Node', 'HTMLElement', 'getComputedStyle', 'ResizeObserver', 'MutationObserver', 'requestAnimationFrame', 'cancelAnimationFrame'].map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
+    try {
+      perfDom.window.requestAnimationFrame = fn => { fn(Date.now()); return 1; };
+      perfDom.window.cancelAnimationFrame = () => {};
+      for (const k of Object.keys(prevGlobals)) {
+        Object.defineProperty(globalThis, k, {
+          configurable: true,
+          value: k === 'window' ? perfDom.window
+            : k === 'document' ? perfDom.window.document
+            : k === 'ResizeObserver' ? class { observe() {} disconnect() {} }
+            : k === 'requestAnimationFrame' ? perfDom.window.requestAnimationFrame
+            : k === 'cancelAnimationFrame' ? perfDom.window.cancelAnimationFrame
+            : perfDom.window[k],
+        });
+      }
+      const mockApp = {
+        vault: { configDir: '.obsidian', adapter: { getResourcePath: () => 'about:blank' }, getFileByPath: () => null },
+        metadataCache: { getFirstLinkpathDest: () => null },
+      };
+      const testRect = { left: 100, right: 600, top: 100, bottom: 200, width: 500, height: 100 };
+      const editorRect = { left: 100, right: 700, top: 80, bottom: 800, width: 600, height: 720 };
+
+      // 2-block document: test hit-zone classification and source<target + source>target transactions
+      const colCodec = new DocumentCodec(perfDom.window.document, { sourcePath: 'note.md' });
+      const colMd = '第一段\n\n第二段\n';
+      const colEditor = new Editor({
+        element: perfDom.window.document.createElement('div'),
+        extensions: editorExtensions(mockApp, 'note.md'),
+        content: colCodec.parse(colMd),
+        injectCSS: false,
+      });
+      colCodec.bind(colEditor.getJSON());
+      const twoPositions = [];
+      colEditor.state.doc.forEach((_, offset) => twoPositions.push(offset));
+
+      // Left/middle/short-drag/top-edge/bottom-edge never trigger column-right
+      assert.strictEqual(resolveBlockDropTarget({ doc: colEditor.state.doc, sourcePos: twoPositions[0], target: { pos: twoPositions[1] }, clientX: 200, clientY: 150, startX: 100, targetRect: testRect, editorRect }).mode, 'vertical');
+      assert.strictEqual(resolveBlockDropTarget({ doc: colEditor.state.doc, sourcePos: twoPositions[0], target: { pos: twoPositions[1] }, clientX: 560, clientY: 150, startX: 540, targetRect: testRect, editorRect }).mode, 'vertical');
+      assert.strictEqual(resolveBlockDropTarget({ doc: colEditor.state.doc, sourcePos: twoPositions[0], target: { pos: twoPositions[1] }, clientX: 560, clientY: 105, startX: 400, targetRect: testRect, editorRect }), null);
+      assert.strictEqual(resolveBlockDropTarget({ doc: colEditor.state.doc, sourcePos: twoPositions[1], target: { pos: twoPositions[0] }, clientX: 560, clientY: 105, startX: 400, targetRect: testRect, editorRect }).mode, 'vertical');
+      assert.strictEqual(resolveBlockDropTarget({ doc: colEditor.state.doc, sourcePos: twoPositions[0], target: { pos: twoPositions[1] }, clientX: 560, clientY: 195, startX: 400, targetRect: testRect, editorRect }).mode, 'vertical');
+      // Explicit right-zone drag triggers column-right
+      assert.strictEqual(resolveBlockDropTarget({ doc: colEditor.state.doc, sourcePos: twoPositions[0], target: { pos: twoPositions[1] }, clientX: 560, clientY: 150, startX: 400, targetRect: testRect, editorRect }).mode, 'column-right');
+
+      // Short <p>xxxx</p> on an 800px page & long full-width paragraph hit-zone checks
+      const wideRect = { left: 100, right: 900, top: 100, bottom: 126, width: 800, height: 26 };
+      const wideRoot = { left: 0, right: 1200, top: 0, bottom: 900, width: 1200, height: 900 };
+      const shortContentRight = 132; // left + 32
+      assert.strictEqual(resolveBlockDropTarget({ doc: colEditor.state.doc, sourcePos: twoPositions[0], target: { pos: twoPositions[1] }, clientX: 230, clientY: 115, startX: 56, targetRect: wideRect, contentRight: shortContentRight, editorRect: wideRect, rootRect: wideRoot }).mode, 'column-right');
+      assert.strictEqual(resolveBlockDropTarget({ doc: colEditor.state.doc, sourcePos: twoPositions[0], target: { pos: twoPositions[1] }, clientX: 110, clientY: 115, startX: 56, targetRect: wideRect, contentRight: shortContentRight, editorRect: wideRect, rootRect: wideRoot }).mode, 'vertical');
+      assert.strictEqual(resolveBlockDropTarget({ doc: colEditor.state.doc, sourcePos: twoPositions[0], target: { pos: twoPositions[1] }, clientX: 150, clientY: 115, startX: 56, targetRect: wideRect, contentRight: shortContentRight, editorRect: wideRect, rootRect: wideRoot }).mode, 'vertical');
+      assert.strictEqual(resolveBlockDropTarget({ doc: colEditor.state.doc, sourcePos: twoPositions[0], target: { pos: twoPositions[1] }, clientX: 1050, clientY: 115, startX: 56, targetRect: wideRect, contentRight: shortContentRight, editorRect: wideRect, rootRect: wideRoot }).mode, 'column-right');
+
+      // Long full-width paragraph: left 60% stays vertical, right 40% triggers column-right
+      assert.strictEqual(resolveBlockDropTarget({ doc: colEditor.state.doc, sourcePos: twoPositions[0], target: { pos: twoPositions[1] }, clientX: 550, clientY: 115, startX: 56, targetRect: wideRect, contentRight: 880, editorRect: wideRect, rootRect: wideRoot }).mode, 'vertical');
+      assert.strictEqual(resolveBlockDropTarget({ doc: colEditor.state.doc, sourcePos: twoPositions[0], target: { pos: twoPositions[1] }, clientX: 600, clientY: 115, startX: 56, targetRect: wideRect, contentRight: 880, editorRect: wideRect, rootRect: wideRoot }).mode, 'column-right');
+
+      // .fe-rich-block-column-target class toggles cleanly on target change and cleanupDrag
+      const dragCtrl = Object.create(BlockControls.prototype);
+      dragCtrl.editor = colEditor;
+      dragCtrl.root = perfDom.window.document.createElement('div');
+      dragCtrl.root.getBoundingClientRect = () => wideRoot;
+      dragCtrl.handle = perfDom.window.document.createElement('div');
+      dragCtrl.dropIndicator = perfDom.window.document.createElement('div');
+      dragCtrl.columnDropEl = null;
+      dragCtrl.hide = () => {};
+      const pElA = perfDom.window.document.createElement('p');
+      const pElB = perfDom.window.document.createElement('p');
+      dragCtrl.setColumnDropTarget(pElA);
+      assert.strictEqual(pElA.classList.contains('fe-rich-block-column-target'), true);
+      dragCtrl.setColumnDropTarget(pElB);
+      assert.strictEqual(pElA.classList.contains('fe-rich-block-column-target'), false);
+      assert.strictEqual(pElB.classList.contains('fe-rich-block-column-target'), true);
+      const mockGrip = perfDom.window.document.createElement('button');
+      mockGrip.hasPointerCapture = () => false;
+      dragCtrl.drag = { pointerId: 1, startX: 56, startY: 80, moving: true, target: { element: pElA, pos: twoPositions[0] }, handle: mockGrip, drop: null };
+      dragCtrl.cleanupDrag();
+      assert.strictEqual(pElB.classList.contains('fe-rich-block-column-target'), false);
+      assert.strictEqual(dragCtrl.columnDropEl, null);
+
+      // Helper to exclude TipTap's trailing empty paragraph
+      const meaningfulTypes = json => json.content
+        .filter((n, i, arr) => !(i === arr.length - 1 && n.type === 'paragraph' && !(n.content || []).length))
+        .map(n => n.type);
+      const findTopPos = (editor, predicate) => {
+        let found = -1;
+        editor.state.doc.forEach((n, offset) => { if (found < 0 && predicate(n)) found = offset; });
+        return found;
+      };
+
+      // source < target atomic column creation (target on left, source on right)
+      const tr1 = applyColumnRightDrop(colEditor.state, twoPositions[0], twoPositions[1]);
+      assert.ok(tr1);
+      colEditor.view.dispatch(tr1);
+      const doc1 = colEditor.getJSON();
+      assert.deepStrictEqual(meaningfulTypes(doc1), ['columns']);
+      assert.strictEqual(doc1.content[0].content[0].content[0].content[0].text, '第二段');
+      assert.strictEqual(doc1.content[0].content[1].content[0].content[0].text, '第一段');
+
+      // Undo restores exact 2-block state
+      assert.strictEqual(colEditor.commands.undo(), true);
+      assert.strictEqual(colCodec.serialize(colEditor.getJSON()), colMd);
+
+      // source > target atomic column creation
+      const tr2 = applyColumnRightDrop(colEditor.state, twoPositions[1], twoPositions[0]);
+      assert.ok(tr2);
+      colEditor.view.dispatch(tr2);
+      const serialized2 = colCodec.serialize(colEditor.getJSON());
+      assert.ok(serialized2.includes('%% col-start %%') && serialized2.includes('%% col-end %%'));
+      const reopen2 = new DocumentCodec(perfDom.window.document, { sourcePath: 'note.md' });
+      assert.ok(reopen2.parse(serialized2).includes('data-fe-columns'));
+      colEditor.destroy();
+
+      // 3-block document: create 2-col -> append 3rd block -> 4th block -> refuse 5th column
+      const threeCodec = new DocumentCodec(perfDom.window.document, { sourcePath: 'note.md' });
+      const threeMd = '# 标题\n\n左侧内容\n\n右侧内容\n';
+      const threeEditor = new Editor({
+        element: perfDom.window.document.createElement('div'),
+        extensions: editorExtensions(mockApp, 'note.md'),
+        content: threeCodec.parse(threeMd),
+        injectCSS: false,
+      });
+      threeCodec.bind(threeEditor.getJSON());
+      let posList = [];
+      threeEditor.state.doc.forEach((_, offset) => posList.push(offset));
+      threeEditor.view.dispatch(applyColumnRightDrop(threeEditor.state, posList[2], posList[1]));
+      assert.deepStrictEqual(meaningfulTypes(threeEditor.getJSON()), ['heading', 'columns']);
+
+      // Source === columns must NOT enter column-right
+      posList = [];
+      threeEditor.state.doc.forEach((_, offset) => posList.push(offset));
+      assert.strictEqual(resolveBlockDropTarget({ doc: threeEditor.state.doc, sourcePos: posList[1], target: { pos: posList[0] }, clientX: 560, clientY: 120, startX: 400, targetRect: testRect, editorRect }).mode, 'vertical');
+
+      // Append 3rd column (heading into existing 2-col)
+      threeEditor.view.dispatch(applyColumnRightDrop(threeEditor.state, posList[0], posList[1]));
+      const threeColNode = threeEditor.getJSON().content[0];
+      assert.strictEqual(threeColNode.type, 'columns');
+      assert.strictEqual(threeColNode.content.length, 3);
+      const sum3 = threeColNode.content.reduce((s, c) => s + c.attrs.width, 0);
+      assert.ok(Math.abs(sum3 - 100) < 0.01, `expected widths sum to 100, got ${sum3}`);
+
+      // Round-trip 3-col serialized markdown
+      const serialized3 = threeCodec.serialize(threeEditor.getJSON());
+      const reopen3 = new DocumentCodec(perfDom.window.document, { sourcePath: 'note.md' });
+      assert.ok(reopen3.parse(serialized3).includes('data-fe-columns'));
+
+      // Insert extra paragraph, append to 4-col, then insert another and verify 5th col is refused
+      threeEditor.commands.insertContentAt(threeEditor.state.doc.content.size, { type: 'paragraph', content: [{ type: 'text', text: '第四栏' }] });
+      const colPos4 = findTopPos(threeEditor, n => n.type.name === 'columns');
+      const fourthPos = findTopPos(threeEditor, n => n.textContent === '第四栏');
+      assert.ok(colPos4 >= 0 && fourthPos >= 0);
+      threeEditor.view.dispatch(applyColumnRightDrop(threeEditor.state, fourthPos, colPos4));
+      assert.strictEqual(threeEditor.getJSON().content[0].content.length, 4);
+
+      threeEditor.commands.insertContentAt(threeEditor.state.doc.content.size, { type: 'paragraph', content: [{ type: 'text', text: '第五栏禁止' }] });
+      const colPos5 = findTopPos(threeEditor, n => n.type.name === 'columns');
+      const fifthPos = findTopPos(threeEditor, n => n.textContent === '第五栏禁止');
+      assert.ok(colPos5 >= 0 && fifthPos >= 0);
+      assert.strictEqual(resolveBlockDropTarget({ doc: threeEditor.state.doc, sourcePos: fifthPos, target: { pos: colPos5 }, clientX: 560, clientY: 120, startX: 400, targetRect: testRect, editorRect }).mode, 'vertical');
+      assert.strictEqual(applyColumnRightDrop(threeEditor.state, fifthPos, colPos5), null);
+
+      // BlockControls menu alignment on image updates sourceAlign
+      const imgEditor = new Editor({
+        element: perfDom.window.document.createElement('div'),
+        extensions: editorExtensions(mockApp, 'note.md'),
+        content: '<img src="a.png" data-fe-src="a.png">',
+        injectCSS: false,
+      });
+      const imgControls = Object.create(BlockControls.prototype);
+      imgControls.editor = imgEditor;
+      imgControls.root = perfDom.window.document.createElement('div');
+      imgControls.closeMenu = () => {};
+      imgControls.target = { pos: 0, type: 'image', element: perfDom.window.document.createElement('figure') };
+      imgControls.action('align', 'center');
+      assert.strictEqual(imgEditor.getJSON().content[0].attrs.sourceAlign, 'center');
+      imgControls.action('align', 'left');
+      assert.strictEqual(imgEditor.getJSON().content[0].attrs.sourceAlign, null);
+      imgEditor.destroy();
+      threeEditor.destroy();
+      console.log('PASS drag block right into columns (hit zones, atomic transactions, undo & round-trip)');
+
+      // Page top editable title & filename sync (task_27)
+      const { renameFileFromTitle } = require(path.join(rootDir, 'src/tree/operations.js'));
+      const titleRoot = { path: '', name: '', isRoot: () => true, children: [] };
+      Object.setPrototypeOf(titleRoot, MockTFolder.prototype);
+      const vaultEntries = new Map([['', titleRoot]]);
+      const renameListeners = [];
+      let renameCalls = 0;
+      const makeMockFile = (filePath, parent) => {
+        const name = filePath.split('/').at(-1);
+        const dot = name.lastIndexOf('.');
+        const file = {
+          path: filePath,
+          name,
+          basename: dot >= 0 ? name.slice(0, dot) : name,
+          extension: dot >= 0 ? name.slice(dot + 1) : '',
+          parent,
+        };
+        Object.setPrototypeOf(file, MockTFile.prototype);
+        vaultEntries.set(filePath, file);
+        parent.children.push(file);
+        return file;
+      };
+      const makeMockFolder = (folderPath, parent) => {
+        const name = folderPath.split('/').at(-1);
+        const folder = { path: folderPath, name, isRoot: () => false, parent, children: [] };
+        Object.setPrototypeOf(folder, MockTFolder.prototype);
+        vaultEntries.set(folderPath, folder);
+        parent.children.push(folder);
+        return folder;
+      };
+
+      const folderDocs = makeMockFolder('文档库', titleRoot);
+      const activeNote = makeMockFile('文档库/旧标题.md', folderDocs);
+      const existingSibling = makeMockFile('文档库/已存在.md', folderDocs);
+      const renameApp = {
+        vault: {
+          configDir: '.obsidian',
+          getRoot: () => titleRoot,
+          getAbstractFileByPath: p => vaultEntries.get(p) || null,
+          getMarkdownFiles: () => [],
+          on: (evt, cb) => { if (evt === 'rename') renameListeners.push(cb); return {}; },
+          adapter: { getResourcePath: () => 'about:blank' },
+        },
+        metadataCache: { getFirstLinkpathDest: () => null },
+        fileManager: {
+          renameFile: async (item, nextPath) => {
+            renameCalls++;
+            const oldPath = item.path;
+            vaultEntries.delete(oldPath);
+            item.path = nextPath;
+            item.name = nextPath.split('/').at(-1);
+            if (!(item instanceof MockTFolder)) {
+              const dot = item.name.lastIndexOf('.');
+              item.basename = dot >= 0 ? item.name.slice(0, dot) : item.name;
+              item.extension = dot >= 0 ? item.name.slice(dot + 1) : '';
+            }
+            vaultEntries.set(nextPath, item);
+            for (const cb of renameListeners) cb(item, oldPath);
+          },
+        },
+      };
+      const titlePlugin = {
+        app: renameApp,
+        data: {
+          treeOrder: { '文档库': ['旧标题.md', '已存在.md'] },
+          pageWidths: { '文档库/旧标题.md': 'wide' },
+        },
+        saveCalls: 0,
+        async saveData() { this.saveCalls++; },
+      };
+
+      // Build VisualEditorView + VisualSurface instance
+      let headerUpdates = 0;
+      let viewSaveCalls = 0;
+      const titleView = new VisualEditorView({ updateHeader() { headerUpdates++; } }, titlePlugin);
+      titleView.app = renameApp;
+      titleView.file = activeNote;
+      titleView.contentEl = perfDom.window.document.createElement('div');
+      titleView.registerEvent = () => {};
+      await titleView.onOpen();
+      titleView.save = async () => { viewSaveCalls++; };
+      titleView.pendingSave = setTimeout(() => {}, 10000);
+
+      titleView.setViewData('正文第一行\n', true);
+      const titleSurface = titleView.surface;
+      assert.strictEqual(titleSurface.titleEl.getAttribute('contenteditable'), 'true');
+      assert.strictEqual(titleSurface.titleEl.getAttribute('role'), 'textbox');
+      assert.strictEqual(titleSurface.titleEl.textContent, '旧标题');
+      assert.strictEqual(titleSurface.outline.itemEls[0].textContent, '旧标题');
+
+      // Empty / unchanged no-op
+      titleSurface.titleEl.textContent = '   ';
+      const emptyRes = await titleSurface.commitTitleRename();
+      assert.deepStrictEqual(emptyRes, { ok: true, renamed: false, reason: 'empty' });
+      assert.strictEqual(titleSurface.titleEl.textContent, '旧标题');
+      assert.strictEqual(renameCalls, 0);
+
+      titleSurface.titleEl.textContent = '旧标题';
+      const sameRes = await titleSurface.commitTitleRename();
+      assert.deepStrictEqual(sameRes, { ok: true, renamed: false, reason: 'unchanged' });
+      assert.strictEqual(renameCalls, 0);
+
+      // Invalid char rejection & revert
+      titleSurface.titleEl.textContent = '非法/名称';
+      const badRes = await titleSurface.commitTitleRename();
+      assert.deepStrictEqual(badRes, { ok: false, renamed: false, reason: 'invalid' });
+      assert.strictEqual(titleSurface.titleEl.textContent, '旧标题');
+      assert.strictEqual(renameCalls, 0);
+
+      // Duplicate file rejection & revert
+      titleSurface.titleEl.textContent = existingSibling.basename;
+      const dupRes = await titleSurface.commitTitleRename();
+      assert.deepStrictEqual(dupRes, { ok: false, renamed: false, reason: 'duplicate' });
+      assert.strictEqual(titleSurface.titleEl.textContent, '旧标题');
+      assert.strictEqual(renameCalls, 0);
+
+      // Valid rename flushes pending save and syncs filename, path, codec, outline, pageWidths, header
+      viewSaveCalls = 0;
+      titleView.pendingSave = setTimeout(() => {}, 10000);
+      titleSurface.titleEl.textContent = '新标题';
+      const okRes = await titleSurface.commitTitleRename({ focusEditor: true });
+      assert.strictEqual(okRes.ok, true);
+      assert.strictEqual(okRes.renamed, true);
+      assert.strictEqual(viewSaveCalls, 1, 'pending body save must flush before renaming');
+      assert.strictEqual(titleView.pendingSave, null);
+      assert.strictEqual(activeNote.path, '文档库/新标题.md');
+      assert.strictEqual(titleSurface.path, '文档库/新标题.md');
+      assert.strictEqual(titleSurface.codec.sourcePath, '文档库/新标题.md');
+      assert.strictEqual(titleSurface.titleEl.textContent, '新标题');
+      assert.strictEqual(titleSurface.outline.itemEls[0].textContent, '新标题');
+      assert.strictEqual(titlePlugin.data.pageWidths['文档库/新标题.md'], 'wide');
+      assert.strictEqual(titlePlugin.data.pageWidths['文档库/旧标题.md'], undefined);
+      assert.deepStrictEqual(titlePlugin.data.treeOrder['文档库'], ['新标题.md', '已存在.md']);
+      assert.ok(headerUpdates >= 1);
+
+      // Paste strips newlines into single line plain text
+      titleSurface.titleEl.textContent = '前';
+      const titlePaste = new perfDom.window.Event('paste', { bubbles: true, cancelable: true });
+      titlePaste.clipboardData = { getData: type => (type === 'text/plain' ? '一\n二\r\n三' : '') };
+      titleSurface.titleEl.dispatchEvent(titlePaste);
+      assert.strictEqual(titlePaste.defaultPrevented, true);
+      assert.strictEqual(titleSurface.titleEl.textContent, '前一 二 三');
+
+      // Escape reverts to file.basename
+      const escEvt = new perfDom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+      titleSurface.titleEl.dispatchEvent(escEvt);
+      assert.strictEqual(titleSurface.titleEl.textContent, '新标题');
+
+      // External vault rename updates titleEl, path, codec, outline, and header
+      await renameApp.fileManager.renameFile(activeNote, '文档库/外部改名.md');
+      assert.strictEqual(titleSurface.titleEl.textContent, '外部改名');
+      assert.strictEqual(titleSurface.path, '文档库/外部改名.md');
+      assert.strictEqual(titleSurface.codec.sourcePath, '文档库/外部改名.md');
+      assert.strictEqual(titleSurface.outline.itemEls[0].textContent, '外部改名');
+
+      // Sibling folder-note rename renames both folder and note cleanly
+      const fnFolder = makeMockFolder('文档库/目录笔记', folderDocs);
+      const fnNote = makeMockFile('文档库/目录笔记.md', folderDocs);
+      titlePlugin.data.treeOrder['文档库'].push('目录笔记');
+      titlePlugin.data.pageWidths['文档库/目录笔记.md'] = 'full';
+      const fnRes = await renameFileFromTitle(renameApp, titlePlugin, fnNote, '目录笔记改');
+      assert.strictEqual(fnRes.ok, true);
+      assert.strictEqual(fnRes.renamed, true);
+      assert.strictEqual(fnFolder.path, '文档库/目录笔记改');
+      assert.strictEqual(fnNote.path, '文档库/目录笔记改.md');
+      assert.strictEqual(titlePlugin.data.pageWidths['文档库/目录笔记改.md'], 'full');
+      assert.ok(titlePlugin.data.treeOrder['文档库'].includes('目录笔记改'));
+
+      await titleView.onClose();
+      console.log('PASS page top editable title & filename synchronization');
+    } finally {
+      for (const [k, d] of Object.entries(prevGlobals)) {
+        if (d) Object.defineProperty(globalThis, k, d); else delete globalThis[k];
+      }
+    }
+
     perfDom.window.close();
     console.log("PASS jdoc performance optimizations");
     console.log("JDOC_ALL_TESTS_OK");

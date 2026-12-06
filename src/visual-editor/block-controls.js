@@ -1,4 +1,4 @@
-const { NodeSelection, TextSelection } = require('@tiptap/pm/state');
+const { NodeSelection, Selection, TextSelection } = require('@tiptap/pm/state');
 const { setIcon } = require('obsidian');
 const { getTableHeaderState, toggleTableHeader, distributeColumnWidths } = require('./table-interaction');
 
@@ -22,9 +22,113 @@ function expectedTypes(element) {
   if (element.matches('figure.fe-rich-image')) return ['image'];
   return ['paragraph'];
 }
+
+function measureBlockContentRight(element, targetRect) {
+  if (!element || !targetRect) return targetRect?.right ?? null;
+  if (!element.matches?.('p,h1,h2,h3,h4,h5,h6,blockquote,li')) return targetRect.right;
+  const text = (element.textContent || '').trim();
+  if (!text) return targetRect.left;
+  const ownerDoc = element.ownerDocument;
+  if (typeof ownerDoc?.createRange !== 'function') return targetRect.right;
+  try {
+    const range = ownerDoc.createRange();
+    range.selectNodeContents(element);
+    const rect = range.getBoundingClientRect();
+    if (!rect || !Number.isFinite(rect.right) || rect.width <= 0) return targetRect.right;
+    return Math.max(targetRect.left, Math.min(targetRect.right, rect.right));
+  } catch {
+    return targetRect.right;
+  }
+}
+
+function resolveBlockDropTarget({ doc, sourcePos, target, clientX, clientY, startX, targetRect, contentRight, editorRect, rootRect }) {
+  if (!target || target.pos === sourcePos || !targetRect) return null;
+  const sourceNode = doc.nodeAt(sourcePos);
+  const targetNode = doc.nodeAt(target.pos);
+  if (!sourceNode || !targetNode) return null;
+  const $source = doc.resolve(sourcePos);
+  const $target = doc.resolve(target.pos);
+  if ($source.parent !== $target.parent) return null;
+
+  const isTopLevel = $source.depth === 0 && $target.depth === 0;
+  const targetAcceptsColumn = targetNode.type.name !== 'columns' || targetNode.childCount < 4;
+  const draggedRightEnough = clientX - startX >= 80;
+  const blockRightStart = targetRect.left + targetRect.width * 0.6;
+  const hasShortContent = Number.isFinite(contentRight)
+    && contentRight > targetRect.left
+    && contentRight < targetRect.left + targetRect.width * 0.5;
+  const rightZoneStart = hasShortContent
+    ? Math.min(blockRightStart, Math.max(contentRight + 24, targetRect.left + 96))
+    : blockRightStart;
+  const inRightEdgeZone = clientX >= rightZoneStart;
+  const maxRightBound = Math.max(targetRect.right, editorRect?.right || 0, rootRect?.right || 0) + 48;
+  const withinOuterRightBound = clientX <= maxRightBound;
+  const verticalPad = targetRect.height <= 64 ? 0 : Math.min(16, targetRect.height * 0.12);
+  const inVerticalMiddle = clientY >= targetRect.top + verticalPad && clientY <= targetRect.bottom - verticalPad;
+
+  if (isTopLevel && sourceNode.type.name !== 'columns' && targetAcceptsColumn && draggedRightEnough && inRightEdgeZone && withinOuterRightBound && inVerticalMiddle) {
+    return { mode: 'column-right', target, rect: targetRect };
+  }
+
+  const before = clientY < targetRect.top + targetRect.height / 2;
+  const raw = before ? target.pos : target.pos + targetNode.nodeSize;
+  if (raw !== sourcePos && raw !== sourcePos + sourceNode.nodeSize) {
+    return { mode: 'vertical', target, before, raw, rect: targetRect };
+  }
+  return null;
+}
+
+function applyColumnRightDrop(state, sourcePos, targetPos) {
+  if (sourcePos === targetPos) return null;
+  const { doc, schema } = state;
+  const sourceNode = doc.nodeAt(sourcePos);
+  const targetNode = doc.nodeAt(targetPos);
+  if (!sourceNode || !targetNode) return null;
+  const $source = doc.resolve(sourcePos);
+  const $target = doc.resolve(targetPos);
+  if ($source.depth !== 0 || $target.depth !== 0 || sourceNode.type.name === 'columns') return null;
+
+  let columnsNode;
+  if (targetNode.type.name === 'columns') {
+    if (targetNode.childCount >= 4) return null;
+    const existing = [];
+    targetNode.forEach(col => existing.push(col));
+    const count = existing.length + 1;
+    const newCol = schema.nodes.column.create({ width: 100 / count }, sourceNode);
+    const all = [...existing, newCol];
+    const total = all.reduce((sum, col) => sum + (col.attrs.width || 1), 0);
+    let allocated = 0;
+    const normalized = all.map((col, idx) => {
+      const width = idx === all.length - 1
+        ? Number((100 - allocated).toFixed(4))
+        : Number(((col.attrs.width || 1) / total * 100).toFixed(4));
+      allocated += width;
+      return col.type.create({ ...col.attrs, width }, col.content);
+    });
+    columnsNode = schema.nodes.columns.create(targetNode.attrs, normalized);
+  } else {
+    const leftCol = schema.nodes.column.create({ width: 50 }, targetNode);
+    const rightCol = schema.nodes.column.create({ width: 50 }, sourceNode);
+    columnsNode = schema.nodes.columns.create(null, [leftCol, rightCol]);
+  }
+
+  const tr = state.tr;
+  let columnsPos;
+  if (sourcePos < targetPos) {
+    tr.replaceWith(targetPos, targetPos + targetNode.nodeSize, columnsNode);
+    tr.delete(sourcePos, sourcePos + sourceNode.nodeSize);
+    columnsPos = targetPos - sourceNode.nodeSize;
+  } else {
+    tr.delete(sourcePos, sourcePos + sourceNode.nodeSize);
+    tr.replaceWith(targetPos, targetPos + targetNode.nodeSize, columnsNode);
+    columnsPos = targetPos;
+  }
+  tr.setSelection(Selection.near(tr.doc.resolve(Math.min(columnsPos + 2, tr.doc.content.size))));
+  return tr;
+}
 class BlockControls {
   constructor(surface) {
-    this.surface = surface; this.editor = surface.editor; this.root = surface.root; this.target = null; this.menu = null; this.hideTimer = 0;
+    this.surface = surface; this.editor = surface.editor; this.root = surface.root; this.target = null; this.menu = null; this.hideTimer = 0; this.columnDropEl = null;
     this.handle = this.root.createDiv({ cls: 'fe-rich-block-handle' }); this.handle.hidden = true;
     this.type = this.handle.createEl('button', { cls: 'fe-rich-block-type clickable-icon', attr: { type: 'button', 'aria-label': '当前块操作', title: '当前块操作' } });
     this.grip = this.handle.createEl('button', { cls: 'fe-rich-block-grip clickable-icon', attr: { type: 'button', 'aria-label': '块操作菜单或拖动排序', title: '点击打开块操作，按住拖动排序' } }); setIcon(this.grip, 'grip-vertical');
@@ -65,7 +169,7 @@ class BlockControls {
     this.surface.scroller.addEventListener('scroll', this.scroll, { passive: true });
   }
   findElement(target) {
-    if (!this.editor.view.dom.contains(target) || target.closest('.fe-rich-callout-controls,.fe-rich-columns-controls,.fe-rich-column-handles,.fe-rich-image-resize')) return null;
+    if (!this.editor.view.dom.contains(target) || target.closest('.fe-rich-callout-controls,.fe-rich-columns-controls,.fe-rich-column-handles,.fe-rich-image-resize,.fe-rich-image-toolbar,.fe-rich-board')) return null;
     const task = target.closest('ul[data-type="taskList"] > li[data-checked]');
     const label = task?.querySelector(':scope > label');
     const firstParagraph = task?.querySelector(':scope > div > p:first-child');
@@ -139,6 +243,58 @@ class BlockControls {
     ownerDocument.addEventListener('pointercancel', this.dragPointerCancel, true);
     handle.setPointerCapture(event.pointerId); this.cancelHide();
   }
+  setColumnDropTarget(el) {
+    if (this.columnDropEl === el) return;
+    this.columnDropEl?.classList?.remove('fe-rich-block-column-target');
+    this.columnDropEl = el || null;
+    this.columnDropEl?.classList?.add('fe-rich-block-column-target');
+  }
+  findDropTarget(clientX, clientY, sourcePos) {
+    const hit = document.elementFromPoint(clientX, clientY);
+    let target = hit ? this.findElement(hit) : null;
+    if (!target) {
+      const viewDom = this.editor.view.dom;
+      const editorRect = viewDom.getBoundingClientRect();
+      const rootRect = this.root.getBoundingClientRect();
+      const minX = Math.min(editorRect.left, rootRect.left) - 24;
+      const maxX = Math.max(editorRect.right, rootRect.right) + 48;
+      if (clientX >= minX && clientX <= maxX) {
+        let best = null;
+        let bestDist = Infinity;
+        for (const child of viewDom.children) {
+          const rect = child.getBoundingClientRect();
+          if (clientY >= rect.top - 6 && clientY <= rect.bottom + 6) {
+            const dist = clientY < rect.top ? rect.top - clientY : clientY > rect.bottom ? clientY - rect.bottom : 0;
+            if (dist < bestDist) {
+              const probe = child.matches('.tableWrapper') ? child.querySelector(':scope > table') || child : child;
+              const candidate = this.findElement(probe);
+              if (candidate) {
+                best = candidate;
+                bestDist = dist;
+                if (dist === 0) break;
+              }
+            }
+          }
+        }
+        target = best;
+      }
+    }
+    if (target) {
+      const doc = this.editor.state.doc;
+      const $source = doc.resolve(sourcePos);
+      const $target = doc.resolve(target.pos);
+      if ($source.depth === 0 && $target.depth > 0) {
+        const topPos = $target.before(1);
+        const topNode = doc.nodeAt(topPos);
+        const topDom = this.editor.view.nodeDOM(topPos);
+        if (topNode && topDom?.nodeType === 1) {
+          const element = topDom.matches('.tableWrapper') ? topDom.querySelector(':scope > table') || topDom : topDom;
+          target = { element, pos: topPos, type: topNode.type.name };
+        }
+      }
+    }
+    return target;
+  }
   dragMove(event) {
     const drag = this.drag;
     if (!drag || drag.pointerId !== event.pointerId) return;
@@ -146,21 +302,43 @@ class BlockControls {
     if (!drag.moving) {
       drag.moving = true; this.handle.classList.add('is-dragging'); drag.handle.classList.add('is-dragging'); drag.target.element.classList.add('fe-rich-block-dragging');
     }
-    const target = this.findElement(document.elementFromPoint(event.clientX, event.clientY));
-    drag.drop = null;
-    if (target && target.pos !== drag.target.pos) {
-      const doc = this.editor.state.doc, sourceNode = doc.nodeAt(drag.target.pos), targetNode = doc.nodeAt(target.pos);
-      if (sourceNode && targetNode && doc.resolve(drag.target.pos).parent === doc.resolve(target.pos).parent) {
-        const rect = target.element.getBoundingClientRect(), before = event.clientY < rect.top + rect.height / 2;
-        const raw = before ? target.pos : target.pos + targetNode.nodeSize;
-        if (raw !== drag.target.pos && raw !== drag.target.pos + sourceNode.nodeSize) drag.drop = { target, before, raw, rect };
-      }
-    }
+    const target = this.findDropTarget(event.clientX, event.clientY, drag.target.pos);
+    const targetRect = target?.element.getBoundingClientRect();
+    const editorRect = this.editor.view.dom.getBoundingClientRect();
+    const rootRect = this.root.getBoundingClientRect();
+    const contentRight = target ? measureBlockContentRight(target.element, targetRect) : null;
+    drag.drop = resolveBlockDropTarget({
+      doc: this.editor.state.doc,
+      sourcePos: drag.target.pos,
+      target,
+      clientX: event.clientX,
+      clientY: event.clientY,
+      startX: drag.startX,
+      targetRect,
+      contentRight,
+      editorRect,
+      rootRect,
+    });
+    this.setColumnDropTarget(drag.drop?.mode === 'column-right' ? drag.drop.target.element : null);
     this.dropIndicator.hidden = !drag.drop;
+    this.dropIndicator.classList.toggle('is-vertical', drag.drop?.mode === 'column-right');
     if (drag.drop) {
-      const { rect, before } = drag.drop, root = this.root.getBoundingClientRect();
-      this.dropIndicator.style.left = `${rect.left - root.left}px`; this.dropIndicator.style.width = `${rect.width}px`;
-      this.dropIndicator.style.top = `${(before ? rect.top : rect.bottom) - root.top - 1}px`;
+      const { rect } = drag.drop;
+      if (drag.drop.mode === 'column-right') {
+        const rawLeft = rect.right - rootRect.left + 4;
+        const clampedLeft = rawLeft > rootRect.width - 5
+          ? Math.max(0, Math.min(rootRect.width - 5, rect.right - rootRect.left - 3))
+          : Math.max(0, rawLeft);
+        this.dropIndicator.style.left = `${clampedLeft}px`;
+        this.dropIndicator.style.top = `${rect.top - rootRect.top}px`;
+        this.dropIndicator.style.height = `${rect.height}px`;
+        this.dropIndicator.style.width = '';
+      } else {
+        this.dropIndicator.style.left = `${rect.left - rootRect.left}px`;
+        this.dropIndicator.style.width = `${rect.width}px`;
+        this.dropIndicator.style.top = `${(drag.drop.before ? rect.top : rect.bottom) - rootRect.top - 1}px`;
+        this.dropIndicator.style.height = '';
+      }
     }
     event.preventDefault();
   }
@@ -168,11 +346,20 @@ class BlockControls {
     const drag = this.drag;
     if (!drag || drag.pointerId !== event.pointerId) return;
     if (drag.moving && drag.drop) {
-      const source = drag.target, node = this.editor.state.doc.nodeAt(source.pos);
-      if (node) {
-        const insertPos = drag.drop.raw > source.pos ? drag.drop.raw - node.nodeSize : drag.drop.raw;
-        const tr = this.editor.state.tr.delete(source.pos, source.pos + node.nodeSize).insert(insertPos, node);
-        tr.setSelection(NodeSelection.create(tr.doc, insertPos)); this.editor.view.dispatch(tr); this.syncRootOrder(); this.editor.commands.focus();
+      const source = drag.target;
+      if (drag.drop.mode === 'column-right') {
+        const tr = applyColumnRightDrop(this.editor.state, source.pos, drag.drop.target.pos);
+        if (tr) {
+          this.editor.view.dispatch(tr);
+          this.editor.commands.focus();
+        }
+      } else {
+        const node = this.editor.state.doc.nodeAt(source.pos);
+        if (node) {
+          const insertPos = drag.drop.raw > source.pos ? drag.drop.raw - node.nodeSize : drag.drop.raw;
+          const tr = this.editor.state.tr.delete(source.pos, source.pos + node.nodeSize).insert(insertPos, node);
+          tr.setSelection(NodeSelection.create(tr.doc, insertPos)); this.editor.view.dispatch(tr); this.syncRootOrder(); this.editor.commands.focus();
+        }
       }
     }
     this.cleanupDrag();
@@ -184,7 +371,12 @@ class BlockControls {
     ownerDocument.removeEventListener('pointerup', this.dragPointerUp, true);
     ownerDocument.removeEventListener('pointercancel', this.dragPointerCancel, true);
     this.suppressGripClick = drag.moving;
-    drag.target.element.classList.remove('fe-rich-block-dragging'); this.handle.classList.remove('is-dragging'); drag.handle.classList.remove('is-dragging'); this.dropIndicator.hidden = true;
+    drag.target.element.classList.remove('fe-rich-block-dragging'); this.handle.classList.remove('is-dragging'); drag.handle.classList.remove('is-dragging');
+    this.setColumnDropTarget(null);
+    this.dropIndicator.hidden = true;
+    this.dropIndicator.classList.remove('is-vertical');
+    this.dropIndicator.style.width = '';
+    this.dropIndicator.style.height = '';
     if (drag.handle.hasPointerCapture(drag.pointerId)) drag.handle.releasePointerCapture(drag.pointerId);
     this.drag = null; if (drag.moving) this.hide();
   }
@@ -255,7 +447,18 @@ class BlockControls {
     const target = this.target;
     this.closeMenu(); this.target = target;
     if (name === 'convert') this.convert(value[0], value[1]);
-    else if (name === 'align') { if (this.select()) this.editor.chain().focus().setTextAlign(value).run(); }
+    else if (name === 'align') {
+      if (target?.type === 'image') {
+        const node = this.editor.state.doc.nodeAt(target.pos);
+        if (node?.type.name === 'image') {
+          const sourceAlign = value === 'center' || value === 'right' ? value : null;
+          this.editor.view.dispatch(this.editor.state.tr.setNodeMarkup(target.pos, undefined, { ...node.attrs, sourceAlign }));
+          this.editor.commands.focus();
+        }
+      } else if (this.select()) {
+        this.editor.chain().focus().setTextAlign(value).run();
+      }
+    }
     else if (name === 'move') this.move(value);
     else if (name === 'add') this.addBelow();
     else if (name === 'delete') { if (this.select()) this.editor.chain().focus().deleteSelection().run(); }
@@ -316,7 +519,7 @@ class BlockControls {
       alignment.appendText('对齐方式');
       const submenu = menu.createDiv({ cls: 'fe-rich-block-submenu' });
       for (const [label, icon, value] of [['左对齐', 'align-left', 'left'], ['居中', 'align-center', 'center'], ['右对齐', 'align-right', 'right']]) this.menuButton(submenu, label, icon, () => this.action('align', value));
-      submenu.classList.toggle('is-disabled', !['paragraph', 'heading'].includes(this.target.type));
+      submenu.classList.toggle('is-disabled', !['paragraph', 'heading', 'image'].includes(this.target.type));
     }
     for (const [label, icon, name, value] of [['剪切', 'scissors', 'cut'], ['复制', 'copy', 'copy'], ['删除', 'trash-2', 'delete'], ['上移', 'arrow-up', 'move', -1], ['下移', 'arrow-down', 'move', 1], ['在下方添加', 'plus', 'add']]) {
       const button = this.menuButton(actions, label, icon, () => this.action(name, value), name === 'delete' ? 'is-danger' : ''); button.appendText(label);
@@ -346,4 +549,4 @@ class BlockControls {
     this.closeMenu(); this.cleanupDrag(); this.cancelHide(); this.root.removeEventListener('pointermove', this.pointerMove, true); this.surface.scroller.removeEventListener('scroll', this.scroll); this.handle.remove(); this.dropIndicator.remove();
   }
 }
-module.exports = { BlockControls };
+module.exports = { BlockControls, resolveBlockDropTarget, applyColumnRightDrop, measureBlockContentRight };

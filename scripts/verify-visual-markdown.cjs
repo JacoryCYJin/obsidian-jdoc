@@ -1,16 +1,30 @@
 const assert = require('node:assert/strict');
 const { JSDOM } = require('jsdom');
 const Module = require('node:module');
-const { getSchema } = require('@tiptap/core');
+const { getSchema, Editor } = require('@tiptap/core');
 const { DOMParser } = require('@tiptap/pm/model');
 
 const originalLoad = Module._load;
+const mockObsidian = {
+  setIcon() {},
+  getLanguage: () => 'zh-CN',
+  Platform: { isMac: true },
+  Notice: class {},
+  Modal: class {},
+  Setting: class {},
+  Menu: class {},
+  TFolder: class {},
+  TFile: class {},
+  normalizePath: value => value.replace(/\/+/g, '/').replace(/^\/|\/$/g, ''),
+  parseLinktext: value => ({ path: value, subpath: '' }),
+};
 Module._load = function(request, parent, main) {
-  if (request === 'obsidian') return { setIcon() {} };
+  if (request === 'obsidian') return mockObsidian;
   return originalLoad.call(this, request, parent, main);
 };
 const { DocumentCodec } = require('../src/visual-editor/codec');
 const { editorExtensions } = require('../src/visual-editor/schema');
+const { VisualSurface, shouldParsePastedMarkdown } = require('../src/visual-editor/surface');
 Module._load = originalLoad;
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>');
@@ -57,4 +71,159 @@ verify('highlight and multiline footnote', '==高亮== 与脚注[^n]\n\n[^n]: �
 verify('soft and hard breaks', '第一行\n第二行  \n第三行 修改\n', '修改', '已改', ['第一行\n第二行  \n第三行 已改']);
 verify('Markdown link output', '[链接](https://example.com)\n', '链接', '新链接', ['[新链接](https://example.com)']);
 verify('reference link output', '[Obsidian][ref]\n\n[ref]: https://obsidian.md\n', 'Obsidian', '新名称', ['[新名称][ref]', '[ref]: https://obsidian.md']);
+
+// CJK punctuation-adjacent **bold** on file open & edit round-trip
+for (const sample of [
+  '测试**中文：**后面 尾注\n',
+  '测试**“引号”**后面 尾注\n',
+  '测试**（括号）**后面 尾注\n',
+  '清洗，**剥离具体画面主体**（如 尾注\n',
+  '多个**甲：**和**乙：**结束 尾注\n',
+]) {
+  const openCodec = new DocumentCodec(dom.window.document);
+  const openHtml = openCodec.parse(sample);
+  assert(/<strong\b/.test(openHtml), `expected <strong> in ${openHtml}`);
+  verify('cjk strong round-trip', sample, '尾注', '已改', ['**']);
+}
+
+// Non-bold edge cases remain unbolded and triple-marker still works
+{
+  const edgeCodec = new DocumentCodec(dom.window.document);
+  const codeHtml = edgeCodec.parseFragment('代码 `**不是粗体**` 和转义 \\**不是粗体** 与 ***斜粗体*** 结束');
+  assert(codeHtml.includes('<code>**不是粗体**</code>'), codeHtml);
+  assert(!codeHtml.includes('<strong>不是粗体</strong>'), codeHtml);
+  assert(codeHtml.includes('<em><strong>斜粗体</strong></em>'), codeHtml);
+  assert(!codeHtml.includes('data-fe-source-id') && !codeHtml.includes('data-fe-inline-id'), 'parseFragment must not emit source tracking attributes');
+  assert.equal(edgeCodec.sources.size, 0, 'parseFragment must not mutate codec sources map');
+  console.log('PASS CJK bold edge cases and parseFragment source isolation');
+}
+
+// Heuristic checks for external Markdown paste detection
+assert.equal(shouldParsePastedMarkdown('', ''), false);
+assert.equal(shouldParsePastedMarkdown('普通纯文本段落', ''), false);
+assert.equal(shouldParsePastedMarkdown('## 标题\n\n正文', ''), true);
+assert.equal(shouldParsePastedMarkdown('测试**中文：**后面', '<span>测试**中文：**后面</span>'), true);
+assert.equal(shouldParsePastedMarkdown('**bold**', '<p><strong>bold</strong></p>'), false);
+assert.equal(shouldParsePastedMarkdown('| A | B |\n| :--- | ---: |\n| 1 | 2 |', '<div><p>| A | B |</p></div>'), true);
+assert.equal(shouldParsePastedMarkdown('* **阶段目标：**完成初稿', '<p>* **阶段目标：**完成初稿</p>'), true);
+assert.equal(shouldParsePastedMarkdown('```js\nconst x = 1;\n```', '<pre><code>```js\nconst x = 1;\n```</code></pre>'), true);
+console.log('PASS shouldParsePastedMarkdown heuristic cases');
+
+// Full VisualSurface.prototype.pasteMarkdown integration test with synthetic fixture, Cmd+Z undo, codeBlock bypass, and round-trip
+{
+  const prevGlobals = Object.fromEntries(['window', 'document', 'navigator', 'Node', 'HTMLElement', 'getComputedStyle', 'DOMParser', 'ResizeObserver'].map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
+  try {
+    for (const k of Object.keys(prevGlobals)) {
+      Object.defineProperty(globalThis, k, {
+        configurable: true,
+        value: k === 'window' ? dom.window
+          : k === 'document' ? dom.window.document
+          : k === 'ResizeObserver' ? class { observe() {} disconnect() {} }
+          : dom.window[k],
+      });
+    }
+    const syntheticMarkdown = [
+      '## 项目里程碑',
+      '',
+      '| 阶段 | 负责人 | 状态 |',
+      '| :--- | :---: | ---: |',
+      '| **第一阶段：**调研 | 甲方 | 完成 |',
+      '| **“第二阶段”：**验证 | 乙方 | 进行中 |',
+      '',
+      '* **关键任务：**整理测试**（含边界）**样本',
+      '* 补充说明与`inline_flag`配置',
+      '',
+      '1. 准备环境',
+      '   1. 检查依赖版本',
+      '   2. 启动本地验证',
+      '',
+      '---',
+      '',
+      '```js',
+      'const status = "ready";',
+      '```',
+    ].join('\n');
+
+    const editor = new Editor({
+      element: dom.window.document.createElement('div'),
+      extensions: editorExtensions({ metadataCache: { getFirstLinkpathDest: () => null } }, 'note.md'),
+      content: '<p></p>',
+      injectCSS: false,
+    });
+    const surface = Object.create(VisualSurface.prototype);
+    surface.root = dom.window.document.createElement('div');
+    surface.path = 'note.md';
+    surface.editor = editor;
+
+    const pasteEvent = (text, html = '') => {
+      let prevented = false;
+      return {
+        clipboardData: { getData: type => (type === 'text/plain' ? text : type === 'text/html' ? html : '') },
+        preventDefault() { prevented = true; },
+        get defaultPrevented() { return prevented; },
+      };
+    };
+
+    // 1. Multi-block paste at empty paragraph
+    const multiEvent = pasteEvent(syntheticMarkdown, '<div>' + syntheticMarkdown + '</div>');
+    assert.equal(surface.pasteMarkdown(multiEvent), true);
+    assert.equal(multiEvent.defaultPrevented, true);
+    const contentNodes = editor.getJSON().content;
+    const meaningfulNodes = contentNodes.filter((n, i) => !(i === contentNodes.length - 1 && n.type === 'paragraph' && !(n.content || []).length));
+    assert.deepStrictEqual(meaningfulNodes.map(n => n.type), ['heading', 'table', 'bulletList', 'orderedList', 'horizontalRule', 'codeBlock']);
+
+    // Check CJK bold inside bulletList item
+    const bulletText = JSON.stringify(editor.getJSON().content[2]);
+    assert(bulletText.includes('"type":"bold"') && bulletText.includes('关键任务：') && bulletText.includes('（含边界）'), bulletText);
+
+    // Check nested ordered list structure
+    const ordered = editor.getJSON().content[3];
+    assert.equal(ordered.content[0].content[1].type, 'orderedList');
+
+    // Serialize + reopen round-trip
+    const saveCodec = new DocumentCodec(dom.window.document, { sourcePath: 'note.md' });
+    const serialized = saveCodec.serialize(editor.getJSON());
+    assert(serialized.includes('## 项目里程碑'));
+    assert(serialized.includes('| :--- | :---: | ---: |'));
+    assert(serialized.includes('**关键任务：**'));
+    assert(serialized.includes('**（含边界）**'));
+    assert(serialized.includes('---'));
+    assert(serialized.includes('```js\nconst status = "ready";\n```'));
+
+    const reopenCodec = new DocumentCodec(dom.window.document, { sourcePath: 'note.md' });
+    const reopenedHtml = reopenCodec.parse(serialized);
+    const reopenHost = dom.window.document.createElement('div');
+    reopenHost.innerHTML = reopenedHtml;
+    const reopenedJson = parser.parse(reopenHost).toJSON();
+    assert.deepStrictEqual(reopenedJson.content.map(n => n.type), ['heading', 'table', 'bulletList', 'orderedList', 'horizontalRule', 'codeBlock']);
+
+    // Single-step Cmd+Z undo reverts the whole multi-block paste
+    assert.equal(editor.commands.undo(), true);
+    assert.deepStrictEqual(editor.getJSON().content.map(n => n.type), ['paragraph']);
+    assert.equal(editor.getText(), '');
+
+    // 2. Single-paragraph inline paste inside non-empty paragraph does NOT split paragraph
+    editor.commands.setContent('<p>前缀后缀</p>');
+    editor.commands.setTextSelection(3);
+    const inlineEvent = pasteEvent('**中文：**');
+    assert.equal(surface.pasteMarkdown(inlineEvent), true);
+    assert.equal(editor.getJSON().content.length, 1, 'inline paste must not split paragraph');
+    assert.equal(editor.getText(), '前缀中文：后缀');
+
+    // 3. Paste inside codeBlock must be bypassed
+    editor.commands.setContent('<pre><code>const a = 1;</code></pre>');
+    editor.commands.setTextSelection(2);
+    const codeEvent = pasteEvent('## 不应解析为标题\n\n**加粗**');
+    assert.equal(surface.pasteMarkdown(codeEvent), false);
+    assert.equal(codeEvent.defaultPrevented, false);
+
+    editor.destroy();
+    console.log('PASS external Markdown paste, CJK bold, single-step undo, codeBlock bypass, and round-trip');
+  } finally {
+    for (const [k, d] of Object.entries(prevGlobals)) {
+      if (d) Object.defineProperty(globalThis, k, d); else delete globalThis[k];
+    }
+  }
+}
+
 console.log('PASS visual Markdown source preservation and write-back suite');
