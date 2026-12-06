@@ -593,6 +593,77 @@ const { VisualSurface } = require(path.join(rootDir, "src/visual-editor/surface.
       threeEditor.destroy();
       console.log('PASS drag block right into columns (hit zones, atomic transactions, undo & round-trip)');
 
+      // Columns hover CSS, target block soft-accent highlight, and Feishu-style unified handle hover-to-open
+      const visualCss = fs.readFileSync(path.join(rootDir, 'src/visual-editor/styles.css'), 'utf8');
+      assert.ok(visualCss.includes('.fe-rich-columns-host:hover > .fe-rich-columns > .fe-rich-column'));
+      assert.ok(visualCss.includes('.fe-rich-prose .fe-rich-block-hover-highlight:not(.tableWrapper)') && visualCss.includes('--fe-accent-soft'));
+      assert.ok(visualCss.includes('.fe-rich-prose .tableWrapper.fe-rich-block-hover-highlight > table :is(td, th)'));
+      assert.ok(/\.fe-rich-block-handle\s*\{[^}]*gap:\s*0;[^}]*padding:\s*0;/.test(visualCss));
+      assert.ok(/\.fe-rich-block-handle:hover[^{]*\{[^}]*background:\s*var\(--background-modifier-hover\)/.test(visualCss));
+
+      if (!perfDom.window.HTMLElement.prototype.appendText) {
+        perfDom.window.HTMLElement.prototype.appendText = function (text) {
+          this.appendChild(this.ownerDocument.createTextNode(String(text)));
+        };
+      }
+      const hoverRoot = perfDom.window.document.createElement('div');
+      const hoverScroller = perfDom.window.document.createElement('div');
+      hoverRoot.appendChild(hoverScroller);
+      const hoverEditorEl = perfDom.window.document.createElement('div');
+      hoverScroller.appendChild(hoverEditorEl);
+      perfDom.window.document.body.appendChild(hoverRoot);
+      const hoverEditor = new Editor({
+        element: hoverEditorEl,
+        extensions: editorExtensions(mockApp, 'note.md'),
+        content: '<p>测试块高亮与悬浮菜单</p><table><tbody><tr><th>H</th></tr><tr><td>D</td></tr></tbody></table>',
+        injectCSS: false,
+      });
+      const hoverControls = new BlockControls({ root: hoverRoot, scroller: hoverScroller, editor: hoverEditor });
+      const blockEl = hoverEditor.view.dom.querySelector('p');
+      assert.ok(blockEl);
+      hoverControls.show({ element: blockEl, pos: 0, type: 'paragraph' });
+      assert.strictEqual(hoverControls.handle.hidden, false);
+
+      // 1. pointerenter on unified handle highlights target block via Decoration.node and persists while menu opens
+      hoverControls.handle.dispatchEvent(new perfDom.window.Event('pointerenter'));
+      assert.strictEqual(blockEl.classList.contains('fe-rich-block-hover-highlight'), true);
+      await new Promise(resolve => setTimeout(resolve, 160));
+      assert.ok(hoverControls.menu, 'hovering handle should open menu automatically');
+      assert.strictEqual(hoverControls.handle.classList.contains('is-active'), true);
+      assert.strictEqual(blockEl.classList.contains('fe-rich-block-hover-highlight'), true);
+
+      // 2. pointerleave without entering menu closes menu and clears block highlight after 180ms
+      hoverControls.handle.dispatchEvent(new perfDom.window.Event('pointerleave'));
+      await new Promise(resolve => setTimeout(resolve, 220));
+      assert.strictEqual(hoverControls.menu, null);
+      assert.strictEqual(blockEl.classList.contains('fe-rich-block-hover-highlight'), false);
+
+      // 3. table hover puts class on .tableWrapper (CSS scopes highlight strictly to > table :is(td, th))
+      const tableWrapperEl = hoverEditor.view.dom.querySelector('.tableWrapper');
+      const tableEl = hoverEditor.view.dom.querySelector('table');
+      const tablePos = hoverEditor.state.doc.nodeAt(0).nodeSize;
+      hoverControls.show({ element: tableEl, pos: tablePos, type: 'table' });
+      hoverControls.handle.dispatchEvent(new perfDom.window.Event('pointerenter'));
+      assert.strictEqual(tableWrapperEl.classList.contains('fe-rich-block-hover-highlight'), true);
+      hoverControls.handle.dispatchEvent(new perfDom.window.Event('pointerleave'));
+      assert.strictEqual(tableWrapperEl.classList.contains('fe-rich-block-hover-highlight'), false);
+
+      // 4. dragging from unified handle cancels pending menu & clears highlight
+      hoverControls.show({ element: blockEl, pos: 0, type: 'paragraph' });
+      hoverControls.handle.dispatchEvent(new perfDom.window.Event('pointerenter'));
+      assert.strictEqual(blockEl.classList.contains('fe-rich-block-hover-highlight'), true);
+      const pd = new perfDom.window.Event('pointerdown', { bubbles: true, cancelable: true });
+      pd.button = 0; pd.pointerId = 9; pd.clientX = 20; pd.clientY = 20;
+      hoverControls.handle.dispatchEvent(pd);
+      assert.strictEqual(blockEl.classList.contains('fe-rich-block-hover-highlight'), false);
+      await new Promise(resolve => setTimeout(resolve, 160));
+      assert.strictEqual(hoverControls.menu, null, 'dragging must suppress hover-open menu');
+      hoverControls.cleanupDrag();
+      hoverControls.destroy();
+      hoverEditor.destroy();
+      hoverRoot.remove();
+      console.log('PASS columns hover background, block accent highlight, and Feishu-style unified handle');
+
       // Page top editable title & filename sync (task_27)
       const { renameFileFromTitle } = require(path.join(rootDir, 'src/tree/operations.js'));
       const titleRoot = { path: '', name: '', isRoot: () => true, children: [] };

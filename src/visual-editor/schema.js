@@ -1,4 +1,6 @@
 const { Extension, Mark, Node } = require('@tiptap/core');
+const { Plugin, PluginKey } = require('@tiptap/pm/state');
+const { Decoration, DecorationSet } = require('@tiptap/pm/view');
 const { StarterKit } = require('@tiptap/starter-kit');
 const { TableKit } = require('@tiptap/extension-table');
 const { TextStyle, Color, BackgroundColor } = require('@tiptap/extension-text-style');
@@ -94,6 +96,29 @@ const SourceInline = Mark.create({
 const MixedBulletList = BulletList.extend({ content: '(listItem|taskItem)+' });
 const MixedOrderedList = OrderedList.extend({ content: '(listItem|taskItem)+' });
 const StyledCode = Code.extend({ excludes: '' });
+const BLOCK_HOVER_KEY = new PluginKey('feBlockHoverHighlight');
+const BlockHoverHighlight = Extension.create({
+  name: 'feBlockHoverHighlight',
+  addProseMirrorPlugins() {
+    return [new Plugin({
+      key: BLOCK_HOVER_KEY,
+      state: {
+        init: () => DecorationSet.empty,
+        apply(tr, set) {
+          const meta = tr.getMeta(BLOCK_HOVER_KEY);
+          if (meta === null) return DecorationSet.empty;
+          if (meta && Number.isInteger(meta.from) && Number.isInteger(meta.to) && meta.to > meta.from && meta.to <= tr.doc.content.size) {
+            return DecorationSet.create(tr.doc, [Decoration.node(meta.from, meta.to, { class: 'fe-rich-block-hover-highlight' })]);
+          }
+          return tr.docChanged ? set.map(tr.mapping, tr.doc) : set;
+        },
+      },
+      props: {
+        decorations(state) { return BLOCK_HOVER_KEY.getState(state); },
+      },
+    })];
+  },
+});
 function editorExtensions(app, sourcePath) {
   return [
     StarterKit.configure({ bulletList: false, orderedList: false, code: false, codeBlock: false, heading: { levels: [1, 2, 3, 4, 5, 6] }, link: { openOnClick: false, autolink: true, defaultProtocol: 'https', protocols: ['obsidian'] } }),
@@ -102,8 +127,8 @@ function editorExtensions(app, sourcePath) {
     TextAlign.configure({ types: ['heading', 'paragraph'] }),
     TableKit.configure({ table: { resizable: true, lastColumnResizable: true, cellMinWidth: 48 } }),
     TaskList, TaskItem.configure({ nested: true }),
-    Callout, Columns, Column, HeadingFold.configure({ app, sourcePath }), imageExtension(app, sourcePath), inlineImageExtension(app, sourcePath), sourceMedia(app, sourcePath), PreservedBlock,
+    Callout, Columns, Column, HeadingFold.configure({ app, sourcePath }), BlockHoverHighlight, imageExtension(app, sourcePath), inlineImageExtension(app, sourcePath), sourceMedia(app, sourcePath), PreservedBlock,
     boardExtension(app, sourcePath), FootnoteRef, FootnoteDefinition, SourceAttributes, SourceInline,
   ];
 }
-module.exports = { editorExtensions, SourceAttributes };
+module.exports = { editorExtensions, SourceAttributes, BLOCK_HOVER_KEY, BlockHoverHighlight };

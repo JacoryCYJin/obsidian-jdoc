@@ -80,6 +80,20 @@ function footnoteDefinitionToken(source) {
   return { type: 'feFootnoteDefinition', raw, id: first[1], body };
 }
 
+function skipCodeSpan(source, start) {
+  let ticks = 1;
+  while (source[start + ticks] === '`') ticks++;
+  const delim = '`'.repeat(ticks);
+  let j = start + ticks;
+  while (j < source.length) {
+    const next = source.indexOf(delim, j);
+    if (next < 0) break;
+    if ((next === 0 || source[next - 1] !== '`') && source[next + ticks] !== '`') return next + ticks;
+    j = next + 1;
+  }
+  return start + ticks;
+}
+
 function findStrongClose(source) {
   let i = 2;
   while (i < source.length) {
@@ -87,23 +101,7 @@ function findStrongClose(source) {
     if (ch === '\\') { i += 2; continue; }
     if (ch === '\n' && source[i + 1] === '\n') return -1;
     if (ch === '\r' && source[i + 1] === '\n' && source[i + 2] === '\r' && source[i + 3] === '\n') return -1;
-    if (ch === '`') {
-      let ticks = 1;
-      while (source[i + ticks] === '`') ticks++;
-      const delim = '`'.repeat(ticks);
-      let j = i + ticks;
-      let matched = -1;
-      while (j < source.length) {
-        const next = source.indexOf(delim, j);
-        if (next < 0) break;
-        const beforeOk = next === 0 || source[next - 1] !== '`';
-        const afterOk = source[next + ticks] !== '`';
-        if (beforeOk && afterOk) { matched = next + ticks; break; }
-        j = next + 1;
-      }
-      i = matched > 0 ? matched : i + ticks;
-      continue;
-    }
+    if (ch === '`') { i = skipCodeSpan(source, i); continue; }
     if (ch === '*' && source[i + 1] === '*') {
       let run = 2;
       while (source[i + run] === '*') run++;
@@ -117,14 +115,19 @@ function findStrongClose(source) {
   return -1;
 }
 
+const blockStart = pattern => source => {
+  const index = source.search(pattern);
+  return index < 0 ? -1 : index + 1;
+};
+
 const markdown = new Marked({ gfm: true, breaks: false, extensions: [
-  { name: 'feBoard', level: 'block', start: source => source.search(/^!\[\[[^\]\n]+\.excalidraw(?:\|[^\]\n]*)?\]\]/m), tokenizer(source) {
+  { name: 'feBoard', level: 'block', start: blockStart(/\n!\[\[[^\]\n]+\.excalidraw(?:\|[^\]\n]*)?\]\]/), tokenizer(source) {
     const match = source.match(/^!\[\[([^\]\n|]+\.excalidraw)(?:\|[^\]\n]*)?\]\][ \t]*(?:\n|$)/);
     if (match) return { type: 'feBoard', raw: match[0], path: match[1] };
   } },
-  { name: 'feFootnoteDefinition', level: 'block', start: source => source.search(/^\[\^/m), tokenizer: footnoteDefinitionToken },
-  { name: 'feColumns', level: 'block', start: source => source.indexOf('%% col-start'), tokenizer: columnToken },
-  { name: 'feCallout', level: 'block', start: source => source.search(/^>\s*\[!/m), tokenizer: calloutToken },
+  { name: 'feFootnoteDefinition', level: 'block', start: blockStart(/\n\[\^/), tokenizer: footnoteDefinitionToken },
+  { name: 'feColumns', level: 'block', start: blockStart(/\n%%\s*col-start\b/), tokenizer: columnToken },
+  { name: 'feCallout', level: 'block', start: blockStart(/\n>\s*\[!/), tokenizer: calloutToken },
   { name: 'feFootnoteRef', level: 'inline', start: source => source.indexOf('[^'), tokenizer(source) {
     const match = source.match(/^\[\^([^\]\n]+)\](?!:)/);
     if (match) return { type: 'feFootnoteRef', raw: match[0], id: match[1] };
@@ -151,6 +154,26 @@ const markdown = new Marked({ gfm: true, breaks: false, extensions: [
     return `<a href="obsidian://open?file=${encodeURIComponent(target)}" data-fe-wiki="${escapeHTML(target)}">${escapeHTML(label || target)}</a>`;
   } },
 ] });
+
+function splitTableCellBreaks(text) {
+  const source = String(text ?? '');
+  let output = '';
+  let i = 0;
+  while (i < source.length) {
+    if (source[i] === '`') {
+      const end = skipCodeSpan(source, i);
+      output += source.slice(i, end);
+      i = end;
+      continue;
+    }
+    if (source[i] === '<') {
+      const br = source.slice(i).match(/^<br\s*\/?\s*>/i);
+      if (br) { output += '\n\n'; i += br[0].length; continue; }
+    }
+    output += source[i++];
+  }
+  return output;
+}
 
 function tableGrid(raw) {
   const lines = raw.trim().split('\n');
@@ -310,6 +333,18 @@ class DocumentCodec {
     };
     return tokens.map(token => {
       if (token.type === 'html') {
+        const unifiedMatch = token.raw.match(/^<!--\s*jdoc:table\s+(\{.*\})\s*-->\s*$/);
+        if (unifiedMatch) {
+          try {
+            const parsed = JSON.parse(unifiedMatch[1]);
+            if (Array.isArray(parsed.w)) widthData = parsed.w;
+            const rest = { ...parsed };
+            delete rest.w;
+            if (Object.keys(rest).length) tableMeta = rest;
+            metaTokens.push(token);
+            return '';
+          } catch { /* Preserve malformed metadata as an ordinary protected block. */ }
+        }
         const widthMatch = token.raw.match(/^<!--\s*fe-table-widths:(\[[\d., null]+\])\s*-->\s*$/);
         if (widthMatch) { try { widthData = JSON.parse(widthMatch[1]); metaTokens.push(token); return ''; } catch { /* Preserve malformed metadata as an ordinary protected block. */ } }
         const metaMatch = token.raw.match(/^<!--\s*fe-table-meta:(\{.*\})\s*-->\s*$/);
@@ -375,7 +410,7 @@ class DocumentCodec {
           if (['top', 'middle', 'bottom'].includes(cellMeta?.v)) styles.push('vertical-align:' + cellMeta.v);
           const bg = colorValue(cellMeta?.bg);
           if (bg) styles.push('background-color:' + bg);
-          return `<${tag} rowspan="${cell.bottom - y + 1}" colspan="${cell.right - x + 1}"${widths?.length ? ` colwidth="${widths.join(',')}"` : ''}${styles.length ? ` style="${styles.join(';')}"` : ''}>${this.blocks(cell.text.replace(/<br\s*\/?\s*>/gi, '\n\n')) || '<p></p>'}</${tag}>`;
+          return `<${tag} rowspan="${cell.bottom - y + 1}" colspan="${cell.right - x + 1}"${widths?.length ? ` colwidth="${widths.join(',')}"` : ''}${styles.length ? ` style="${styles.join(';')}"` : ''}>${this.blocks(splitTableCellBreaks(cell.text)) || '<p></p>'}</${tag}>`;
         }).join('') + '</tr>').join('') + '</tbody>');
       }
       case 'html': {
@@ -384,10 +419,21 @@ class DocumentCodec {
         const parsed = typeof Parser === 'function' ? new Parser().parseFromString(token.text || token.raw, 'text/html') : null;
         const nodes = parsed ? [...parsed.body.children] : [];
         if (nodes.length === 1 && ['P', 'IMG'].includes(nodes[0].tagName) && !nodes[0].querySelector('script,iframe,style')) {
-          const imported = this.document.importNode(nodes[0], true);
+          const wrappedImg = nodes[0].tagName === 'P' && nodes[0].children.length === 1 && nodes[0].children[0].tagName === 'IMG' && !nodes[0].textContent.trim()
+            ? nodes[0].children[0]
+            : null;
+          const imported = this.document.importNode(wrappedImg || nodes[0], true);
           const sourceId = attr.match(/"(.*?)"/)?.[1];
           if (sourceId) imported.setAttribute('data-fe-source-id', sourceId);
-          if (imported.tagName === 'P' && !imported.textContent.trim()) { imported.textContent = ''; imported.setAttribute('data-fe-empty', 'true'); }
+          if (wrappedImg) {
+            const wrapAlign = (nodes[0].style?.textAlign || nodes[0].getAttribute('align') || '').trim().toLowerCase();
+            if (['left', 'center', 'right'].includes(wrapAlign) && !imported.getAttribute('data-fe-image-align')) {
+              imported.setAttribute('data-fe-image-align', wrapAlign);
+            }
+          } else if (imported.tagName === 'P' && !imported.textContent.trim()) {
+            imported.textContent = '';
+            imported.setAttribute('data-fe-empty', 'true');
+          }
           const serialized = typeof Serializer === 'function' ? new Serializer().serializeToString(imported) : '';
           return serialized.replace(/ xmlns="http:\/\/www\.w3\.org\/1999\/xhtml"/g, '');
         }
@@ -426,12 +472,14 @@ class DocumentCodec {
     if (fingerprint(doc) === this.baseline) return this.original;
     const content = [...(doc.content || [])], last = content[content.length - 1];
     if (content.length > 1 && last?.type === 'paragraph' && !(last.content || []).length && !last.attrs?.sourceId) content.pop();
-    if (!this.rootTokens.length) {
-      const body = joinBlocks(content.map(node => this.render(node)));
-      return this.prefix + body.replace(/\n*$/, '') + '\n';
-    }
-    const records = new Map(), current = new Map(content.map(node => [node.attrs?.sourceId, node])), edits = [];
     const eol = this.original.includes('\r\n') ? '\r\n' : '\n';
+    const serializeAll = (trailing = eol) => {
+      let body = joinBlocks(content.map(node => this.render(node))).replace(/\n*$/, '');
+      if (eol !== '\n') body = body.replace(/\n/g, eol);
+      return this.prefix + (body ? body + trailing : '');
+    };
+    if (!this.rootTokens.length) return serializeAll('\n');
+    const records = new Map(), current = new Map(content.map(node => [node.attrs?.sourceId, node])), edits = [];
     const rendered = (node, raw = '') => {
       let value = this.render(node).replace(/\n*$/, '');
       if (eol !== '\n') value = value.replace(/\n/g, eol);
@@ -448,8 +496,9 @@ class DocumentCodec {
       }
       offset = end;
     }
+    if (!content.some(node => records.has(node.attrs?.sourceId))) return serializeAll(/\r?\n$/.test(this.original) ? eol : '');
     for (const node of content) {
-      if (node.attrs?.sourceId) continue;
+      if (records.has(node.attrs?.sourceId)) continue;
       const index = content.indexOf(node);
       const next = content.slice(index + 1).find(item => records.has(item.attrs?.sourceId));
       const previous = content.slice(0, index).reverse().find(item => records.has(item.attrs?.sourceId));
@@ -481,7 +530,7 @@ class DocumentCodec {
       case 'board': return `![[${attrs.src}]]`;
       case 'paragraph': {
         let value = this.renderInline(node.content || []);
-        if (!value) return '<p class="fe-source-empty"><br></p>';
+        if (!value) return '<p><br></p>';
         return attrs.textAlign && attrs.textAlign !== 'left' ? `<p style="text-align:${attrs.textAlign}">${value}</p>` : value;
       }
       case 'heading': return '#'.repeat(attrs.level) + ' ' + this.renderInline(node.content || []);
@@ -514,7 +563,8 @@ class DocumentCodec {
         const src = attrs.source || attrs.src || '';
         const align = node.type === 'image' && ['center', 'right'].includes(attrs.sourceAlign) ? attrs.sourceAlign : null;
         if (attrs.width || align) {
-          return `<img src="${escapeHTML(src)}" data-fe-src="${escapeHTML(src)}" alt="${escapeHTML(attrs.alt || '')}"${attrs.title ? ` title="${escapeHTML(attrs.title)}"` : ''}${attrs.width ? ` width="${Number(attrs.width)}"` : ''}${align ? ` data-fe-image-align="${align}"` : ''}>`;
+          const img = `<img src="${escapeHTML(src)}" alt="${escapeHTML(attrs.alt || '')}"${attrs.title ? ` title="${escapeHTML(attrs.title)}"` : ''}${attrs.width ? ` width="${Number(attrs.width)}"` : ''}>`;
+          return align ? `<p style="text-align:${align}">${img}</p>` : img;
         }
         return markdownImage(attrs);
       }
@@ -600,8 +650,9 @@ class DocumentCodec {
           row0Headers.push(cell.type === 'tableHeader');
         }
         if (x === 0) col0Headers.push(cell.type === 'tableHeader');
+        const colAlign = ['left', 'center', 'right'].includes(alignments[x]) ? alignments[x] : null;
         const cellMeta = {};
-        if (cell.attrs?.sourceTextAlign) cellMeta.a = cell.attrs.sourceTextAlign;
+        if (cell.attrs?.sourceTextAlign && cell.attrs.sourceTextAlign !== colAlign) cellMeta.a = cell.attrs.sourceTextAlign;
         if (cell.attrs?.sourceVerticalAlign) cellMeta.v = cell.attrs.sourceVerticalAlign;
         if (cell.attrs?.sourceFill) cellMeta.bg = cell.attrs.sourceFill;
         if (Object.keys(cellMeta).length) cellOverrides[`${y}:${x}`] = cellMeta;
@@ -623,12 +674,12 @@ class DocumentCodec {
     const headerRow = row0Headers.length > 0 && row0Headers.every(Boolean);
     const headerColumn = col0Headers.length > 0 && col0Headers.every(Boolean);
     const tableMeta = {};
+    if (widths.length) tableMeta.w = widths.map(value => value || 120);
     if (!headerRow) tableMeta.hr = false;
     if (headerColumn) tableMeta.hc = true;
     if (Object.keys(cellOverrides).length) tableMeta.c = cellOverrides;
-    const metaComment = Object.keys(tableMeta).length ? `<!-- fe-table-meta:${JSON.stringify(tableMeta)} -->\n` : '';
-    const metadata = widths.length ? `<!-- fe-table-widths:${JSON.stringify(widths.map(value => value || 120))} -->\n` : '';
-    return metaComment + metadata + [line(rows[0]), line(separator), ...rows.slice(1).map(line)].join('\n');
+    const metaComment = Object.keys(tableMeta).length ? `<!-- jdoc:table ${JSON.stringify(tableMeta)} -->\n` : '';
+    return metaComment + [line(rows[0]), line(separator), ...rows.slice(1).map(line)].join('\n');
   }
 }
 
