@@ -64,7 +64,8 @@ const app = {
   const centerJson = structuredClone(json);
   centerJson.content[0].attrs.sourceAlign = 'center';
   const centerMd = codec.serialize(centerJson);
-  assert(centerMd.includes('data-fe-image-align="center"'), centerMd);
+  assert.equal(centerMd.trim(), '<p style="text-align:center"><img src="assets/pic.png" alt="示例图"></p>');
+  assert(!centerMd.includes('data-fe-src') && !centerMd.includes('data-fe-image-align'), centerMd);
   assert(!centerMd.includes('width='), centerMd);
 
   // Reopen center image and verify attrs preserved
@@ -80,13 +81,32 @@ const app = {
   rightJson.content[0].attrs.sourceAlign = 'right';
   rightJson.content[0].attrs.width = 320;
   const rightMd = codec.serialize(rightJson);
-  assert(rightMd.includes('width="320"') && rightMd.includes('data-fe-image-align="right"'), rightMd);
+  assert.equal(rightMd.trim(), '<p style="text-align:right"><img src="assets/pic.png" alt="示例图" width="320"></p>');
 
   const reopenRightHost = dom.window.document.createElement('div');
   reopenRightHost.innerHTML = reopenCodec.parse(rightMd);
   const reopenedRight = parser.parse(reopenRightHost).toJSON();
   assert.equal(reopenedRight.content[0].attrs.sourceAlign, 'right');
   assert.equal(reopenedRight.content[0].attrs.width, 320);
+
+  // Width only (default left alignment) omits wrapper and private attributes
+  const widthJson = structuredClone(json);
+  widthJson.content[0].attrs.sourceAlign = null;
+  widthJson.content[0].attrs.width = 320;
+  const widthMd = codec.serialize(widthJson);
+  assert.equal(widthMd.trim(), '<img src="assets/pic.png" alt="示例图" width="320">');
+  const reopenWidthHost = dom.window.document.createElement('div');
+  reopenWidthHost.innerHTML = reopenCodec.parse(widthMd);
+  const reopenedWidth = parser.parse(reopenWidthHost).toJSON();
+  assert.equal(reopenedWidth.content[0].attrs.sourceAlign, null);
+  assert.equal(reopenedWidth.content[0].attrs.width, 320);
+
+  // Backward-compatible parse of legacy data-fe-src & data-fe-image-align
+  const legacyHost = dom.window.document.createElement('div');
+  legacyHost.innerHTML = reopenCodec.parse('<img src="assets/pic.png" data-fe-src="assets/pic.png" alt="示例图" width="320" data-fe-image-align="right">\n');
+  const legacyJson = parser.parse(legacyHost).toJSON();
+  assert.equal(legacyJson.content[0].attrs.sourceAlign, 'right');
+  assert.equal(legacyJson.content[0].attrs.width, 320);
 
   // Resetting back to left without width outputs pure Markdown
   const leftJson = structuredClone(reopenedRight);

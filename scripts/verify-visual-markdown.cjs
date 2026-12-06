@@ -217,6 +217,133 @@ console.log('PASS shouldParsePastedMarkdown heuristic cases');
     assert.equal(surface.pasteMarkdown(codeEvent), false);
     assert.equal(codeEvent.defaultPrevented, false);
 
+    // 4. Opened whitespace-only or existing file replaced by multi-block paste preserves block separation and omits redundant fe-table-meta
+    for (const initialSource of ['\n', '# 旧标题\n\n旧正文\n']) {
+      const openCodec = new DocumentCodec(dom.window.document, { sourcePath: 'note.md' });
+      const initialHtml = openCodec.parse(initialSource);
+      const replaceEditor = new Editor({
+        element: dom.window.document.createElement('div'),
+        extensions: editorExtensions({ metadataCache: { getFirstLinkpathDest: () => null } }, 'note.md'),
+        content: initialHtml || '<p></p>',
+        injectCSS: false,
+      });
+      openCodec.bind(replaceEditor.getJSON());
+      const replaceSurface = Object.create(VisualSurface.prototype);
+      replaceSurface.root = dom.window.document.createElement('div');
+      replaceSurface.path = 'note.md';
+      replaceSurface.editor = replaceEditor;
+
+      replaceEditor.commands.selectAll();
+      const replaceEvent = pasteEvent(syntheticMarkdown, '');
+      assert.equal(replaceSurface.pasteMarkdown(replaceEvent), true);
+      const saved = openCodec.serialize(replaceEditor.getJSON());
+      assert(!saved.includes('旧标题') && !saved.includes('旧正文'), saved);
+      assert(!saved.includes('fe-table-meta') && !saved.includes('jdoc:table'), `standard GFM table should not emit table metadata:\n${saved}`);
+      assert(saved.includes('## 项目里程碑\n\n| 阶段 |'), saved);
+      assert(saved.includes('\n\n---\n\n```js'), saved);
+
+      const checkCodec = new DocumentCodec(dom.window.document, { sourcePath: 'note.md' });
+      const checkHost = dom.window.document.createElement('div');
+      checkHost.innerHTML = checkCodec.parse(saved);
+      const checkJson = parser.parse(checkHost).toJSON();
+      assert.deepStrictEqual(checkJson.content.map(n => n.type), ['heading', 'table', 'bulletList', 'orderedList', 'horizontalRule', 'codeBlock']);
+      replaceEditor.destroy();
+    }
+
+    // 5. Per-cell alignment override differing from column GFM alignment emits unified jdoc:table comment
+    {
+      const overrideSource = '| A | B |\n| :--- | :--- |\n| 1 | 2 |\n';
+      const overrideCodec = new DocumentCodec(dom.window.document, { sourcePath: 'note.md' });
+      const overrideHost = dom.window.document.createElement('div');
+      overrideHost.innerHTML = overrideCodec.parse(overrideSource);
+      const overrideJson = parser.parse(overrideHost).toJSON();
+      overrideCodec.bind(overrideJson);
+      const editedTable = structuredClone(overrideJson);
+      editedTable.content[0].content[1].content[0].attrs.sourceTextAlign = 'right';
+      const out = overrideCodec.serialize(editedTable);
+      assert(out.includes('<!-- jdoc:table '), out);
+      assert(!out.includes('fe-table-meta'), out);
+      assert(out.includes('"1:0":{"a":"right"}'), out);
+    }
+
+    // 6. Converged empty paragraph & unified table metadata round-trip + legacy backward compatibility
+    {
+      const emptyCodec = new DocumentCodec(dom.window.document, { sourcePath: 'note.md' });
+      const emptyDoc = { type: 'doc', content: [
+        { type: 'paragraph', content: [{ type: 'text', text: '上一段' }] },
+        { type: 'paragraph', content: [] },
+        { type: 'paragraph', content: [{ type: 'text', text: '下一段' }] },
+      ] };
+      const emptyMd = emptyCodec.serialize(emptyDoc);
+      assert(emptyMd.includes('上一段\n\n<p><br></p>\n\n下一段'), emptyMd);
+      assert(!emptyMd.includes('fe-source-empty'), emptyMd);
+
+      for (const emptySample of [emptyMd, '上一段\n\n<p class="fe-source-empty"><br></p>\n\n下一段\n']) {
+        const reopen = new DocumentCodec(dom.window.document, { sourcePath: 'note.md' });
+        const host = dom.window.document.createElement('div');
+        host.innerHTML = reopen.parse(emptySample);
+        const parsed = parser.parse(host).toJSON();
+        assert.equal(parsed.content.length, 3, emptySample);
+        assert.equal(parsed.content[1].type, 'paragraph');
+      }
+
+      const unifiedTableCodec = new DocumentCodec(dom.window.document, { sourcePath: 'note.md' });
+      const tableDoc = {
+        type: 'doc',
+        content: [{
+          type: 'table',
+          content: [
+            { type: 'tableRow', content: [
+              { type: 'tableCell', attrs: { colwidth: [180] }, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'A' }] }] },
+              { type: 'tableCell', attrs: { colwidth: [220] }, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'B' }] }] },
+            ] },
+            { type: 'tableRow', content: [
+              { type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: '1' }] }] },
+              { type: 'tableCell', content: [{ type: 'paragraph', content: [{ type: 'text', text: '2' }] }] },
+            ] },
+          ],
+        }],
+      };
+      const tableMd = unifiedTableCodec.serialize(tableDoc);
+      assert(tableMd.includes('<!-- jdoc:table {"w":[180,220],"hr":false} -->\n| A | B |'), tableMd);
+      assert(!tableMd.includes('fe-table-meta') && !tableMd.includes('fe-table-widths'), tableMd);
+
+      for (const tableSample of [tableMd, '<!-- fe-table-meta:{"hr":false} -->\n<!-- fe-table-widths:[180,220] -->\n| A | B |\n| --- | --- |\n| 1 | 2 |\n']) {
+        const reopenTable = new DocumentCodec(dom.window.document, { sourcePath: 'note.md' });
+        const host = dom.window.document.createElement('div');
+        host.innerHTML = reopenTable.parse(tableSample);
+        const parsed = parser.parse(host).toJSON();
+        const firstRow = parsed.content[0].content[0];
+        assert.equal(firstRow.content[0].type, 'tableCell');
+        assert.deepStrictEqual(firstRow.content[0].attrs.colwidth, [180]);
+        assert.deepStrictEqual(firstRow.content[1].attrs.colwidth, [220]);
+      }
+    }
+
+    // 7. Table cells with inline code containing <br>, callouts, or columns markers do not split or trigger preservedBlock/callout
+    {
+      const docTableSource = [
+        '| 功能 | 写法 | 多行说明 |',
+        '| --- | --- | --- |',
+        '| 空段落 | `<p><br></p>` 与 `<p class="fe-source-empty"><br></p>` | 第一行<br>第二行 |',
+        '| Callout | `> [!jdoc-light-gray\\|icon\\|text:#...] 标题` | `%% col-start %%` |',
+        '',
+      ].join('\n');
+      const docCodec = new DocumentCodec(dom.window.document, { sourcePath: 'note.md' });
+      const html = docCodec.parse(docTableSource);
+      assert(!html.includes('data-fe-preserved'), html);
+      assert(!html.includes('data-fe-callout'), html);
+      assert(html.includes('&lt;p&gt;&lt;br&gt;&lt;/p&gt;'), html);
+      assert(html.includes('&gt; [!jdoc-light-gray|icon|text:#...] 标题'), html);
+      const host = dom.window.document.createElement('div');
+      host.innerHTML = html;
+      const docJson = parser.parse(host).toJSON();
+      docCodec.bind(docJson);
+      const row1 = docJson.content[0].content[1];
+      assert.equal(row1.content[2].content.length, 2, 'non-code <br> must still split cell into 2 paragraphs');
+      assert.equal(docCodec.serialize(docJson), docTableSource);
+    }
+
     editor.destroy();
     console.log('PASS external Markdown paste, CJK bold, single-step undo, codeBlock bypass, and round-trip');
   } finally {

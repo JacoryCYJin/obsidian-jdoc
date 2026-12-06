@@ -1,5 +1,6 @@
 const { NodeSelection, Selection, TextSelection } = require('@tiptap/pm/state');
 const { setIcon } = require('obsidian');
+const { BLOCK_HOVER_KEY } = require('./schema');
 const { getTableHeaderState, toggleTableHeader, distributeColumnWidths } = require('./table-interaction');
 
 const HEADINGS = 'h1,h2,h3,h4,h5,h6';
@@ -128,20 +129,40 @@ function applyColumnRightDrop(state, sourcePos, targetPos) {
 }
 class BlockControls {
   constructor(surface) {
-    this.surface = surface; this.editor = surface.editor; this.root = surface.root; this.target = null; this.menu = null; this.hideTimer = 0; this.columnDropEl = null;
+    this.surface = surface; this.editor = surface.editor; this.root = surface.root; this.target = null; this.menu = null; this.hideTimer = 0; this.hoverOpenTimer = 0; this.hoverCloseTimer = 0; this.handleHover = false; this.menuHover = false; this.highlightedRange = null; this.columnDropEl = null;
     this.handle = this.root.createDiv({ cls: 'fe-rich-block-handle' }); this.handle.hidden = true;
-    this.type = this.handle.createEl('button', { cls: 'fe-rich-block-type clickable-icon', attr: { type: 'button', 'aria-label': '当前块操作', title: '当前块操作' } });
-    this.grip = this.handle.createEl('button', { cls: 'fe-rich-block-grip clickable-icon', attr: { type: 'button', 'aria-label': '块操作菜单或拖动排序', title: '点击打开块操作，按住拖动排序' } }); setIcon(this.grip, 'grip-vertical');
+    this.type = this.handle.createEl('button', { cls: 'fe-rich-block-type clickable-icon', attr: { type: 'button' } });
+    this.grip = this.handle.createEl('button', { cls: 'fe-rich-block-grip clickable-icon', attr: { type: 'button' } }); setIcon(this.grip, 'grip-vertical');
     this.dropIndicator = this.root.createDiv({ cls: 'fe-rich-block-drop-indicator' }); this.dropIndicator.hidden = true;
     for (const button of [this.type, this.grip]) {
       button.addEventListener('mousedown', event => event.preventDefault());
       button.addEventListener('click', event => {
         event.preventDefault(); event.stopPropagation();
-        if (button === this.grip && this.suppressGripClick) { this.suppressGripClick = false; return; }
+        if (this.suppressGripClick) { this.suppressGripClick = false; return; }
+        this.cancelHoverOpen();
         this.openMenu();
       });
     }
-    this.grip.addEventListener('pointerdown', event => this.startDrag(event));
+    this.handle.addEventListener('pointerdown', event => this.startDrag(event, this.target, this.handle));
+    this.handle.addEventListener('pointerenter', () => {
+      this.handleHover = true;
+      this.cancelHide();
+      this.cancelHoverClose();
+      this.highlightTarget(true);
+      if (!this.menu && !this.drag && this.target) {
+        this.cancelHoverOpen();
+        this.hoverOpenTimer = window.setTimeout(() => {
+          this.hoverOpenTimer = 0;
+          if (this.handleHover && !this.menu && !this.drag && this.target) this.openMenu();
+        }, 120);
+      }
+    });
+    this.handle.addEventListener('pointerleave', () => {
+      this.handleHover = false;
+      this.cancelHoverOpen();
+      if (this.menu) this.scheduleHoverClose();
+      else this.highlightTarget(false);
+    });
     this.dragPointerMove = event => this.dragMove(event);
     this.dragPointerUp = event => this.finishDrag(event);
     this.dragPointerCancel = event => {
@@ -232,16 +253,17 @@ class BlockControls {
       : firstRect.top + (Math.min(firstRect.height, lineHeight) - handleHeight) / 2;
     this.handle.style.top = `${top - root.top}px`;
   }
-  startDrag(event, target = this.target, handle = this.grip) {
+  startDrag(event, target = this.target, handle = this.handle) {
     if (event.button !== 0 || !target) return;
     event.preventDefault(); event.stopPropagation();
+    this.cancelHoverOpen(); this.cancelHoverClose(); this.highlightTarget(false);
     this.closeMenu(); this.target = target;
     this.drag = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, target, handle, moving: false, drop: null };
     const { ownerDocument } = this.root;
     ownerDocument.addEventListener('pointermove', this.dragPointerMove, true);
     ownerDocument.addEventListener('pointerup', this.dragPointerUp, true);
     ownerDocument.addEventListener('pointercancel', this.dragPointerCancel, true);
-    handle.setPointerCapture(event.pointerId); this.cancelHide();
+    handle.setPointerCapture?.(event.pointerId); this.cancelHide();
   }
   setColumnDropTarget(el) {
     if (this.columnDropEl === el) return;
@@ -377,12 +399,32 @@ class BlockControls {
     this.dropIndicator.classList.remove('is-vertical');
     this.dropIndicator.style.width = '';
     this.dropIndicator.style.height = '';
-    if (drag.handle.hasPointerCapture(drag.pointerId)) drag.handle.releasePointerCapture(drag.pointerId);
+    if (drag.handle.hasPointerCapture?.(drag.pointerId)) drag.handle.releasePointerCapture(drag.pointerId);
     this.drag = null; if (drag.moving) this.hide();
+  }
+  highlightTarget(active) {
+    if (!this.editor || this.editor.isDestroyed || !this.editor.view) return;
+    let next = null;
+    if (active && this.target && Number.isInteger(this.target.pos)) {
+      const node = this.editor.state.doc.nodeAt(this.target.pos);
+      if (node) next = { from: this.target.pos, to: this.target.pos + node.nodeSize };
+    }
+    if (this.highlightedRange?.from === next?.from && this.highlightedRange?.to === next?.to) return;
+    this.highlightedRange = next;
+    this.editor.view.dispatch(this.editor.state.tr.setMeta(BLOCK_HOVER_KEY, next));
+  }
+  cancelHoverOpen() { window.clearTimeout(this.hoverOpenTimer); this.hoverOpenTimer = 0; }
+  cancelHoverClose() { window.clearTimeout(this.hoverCloseTimer); this.hoverCloseTimer = 0; }
+  scheduleHoverClose() {
+    this.cancelHoverClose();
+    this.hoverCloseTimer = window.setTimeout(() => {
+      this.hoverCloseTimer = 0;
+      if (!this.handleHover && !this.menuHover) this.closeMenu();
+    }, 180);
   }
   cancelHide() { window.clearTimeout(this.hideTimer); this.hideTimer = 0; }
   scheduleHide() { this.cancelHide(); this.hideTimer = window.setTimeout(() => this.hide(), 140); }
-  hide() { this.cancelHide(); if (!this.menu && !this.drag?.moving) { this.handle.hidden = true; this.target = null; } }
+  hide() { this.cancelHide(); this.cancelHoverOpen(); this.cancelHoverClose(); if (!this.menu && !this.drag?.moving) { this.handleHover = false; this.highlightTarget?.(false); this.handle.hidden = true; this.target = null; } }
   select() {
     if (!this.target) return null;
     const node = this.editor.state.doc.nodeAt(this.target.pos);
@@ -471,8 +513,25 @@ class BlockControls {
   }
   openMenu(anchor = this.handle) {
     if (!this.target) return;
-    this.closeMenu(); this.cancelHide(); this.menuAnchor = anchor; anchor.classList.add('is-active');
+    const target = this.target;
+    const hadHover = this.handleHover;
+    this.closeMenu();
+    this.target = target;
+    this.handleHover = hadHover;
+    this.handle.hidden = false;
+    this.cancelHide(); this.cancelHoverOpen(); this.cancelHoverClose();
+    this.menuAnchor = anchor; anchor.classList.add('is-active');
+    this.highlightTarget(true);
     const menu = document.body.createDiv({ cls: 'fe-rich-block-menu', attr: { role: 'dialog', 'aria-label': '块操作' } }); this.menu = menu;
+    menu.addEventListener('pointerenter', () => {
+      this.menuHover = true;
+      this.cancelHoverClose();
+      this.cancelHide();
+    });
+    menu.addEventListener('pointerleave', () => {
+      this.menuHover = false;
+      this.scheduleHoverClose();
+    });
     const isTable = this.target.type === 'table';
     const inTableCell = !isTable && Boolean(this.target.element.closest('td,th'));
     if (!isTable) {
@@ -534,19 +593,22 @@ class BlockControls {
     const scroll = event => { if (!menu.contains(event.target)) this.closeMenu(); };
     document.addEventListener('pointerdown', pointerdown, true); document.addEventListener('keydown', keydown, true); window.addEventListener('resize', resize); document.addEventListener('scroll', scroll, true);
     menu.removeListeners = () => { document.removeEventListener('pointerdown', pointerdown, true); document.removeEventListener('keydown', keydown, true); window.removeEventListener('resize', resize); document.removeEventListener('scroll', scroll, true); };
-    const anchorRect = anchor.getBoundingClientRect(), rect = menu.getBoundingClientRect(), left = anchorRect.left - rect.width - 8, beside = left >= 8;
-    menu.style.left = beside ? `${left}px` : `${Math.max(8, Math.min(anchorRect.left, window.innerWidth - rect.width - 8))}px`;
-    menu.style.top = beside
-      ? `${Math.max(8, Math.min(anchorRect.top, window.innerHeight - rect.height - 8))}px`
-      : `${Math.max(8, anchorRect.bottom + 6 + rect.height <= window.innerHeight ? anchorRect.bottom + 6 : anchorRect.top - rect.height - 6)}px`;
+    const anchorRect = anchor.getBoundingClientRect(), rect = menu.getBoundingClientRect();
+    const spaceBelow = window.innerHeight - anchorRect.bottom - 8;
+    const spaceAbove = anchorRect.top - 8;
+    const placeAbove = rect.height + 4 > spaceBelow && spaceAbove > spaceBelow;
+    menu.style.left = `${Math.max(8, Math.min(anchorRect.left, window.innerWidth - rect.width - 8))}px`;
+    menu.style.top = `${Math.max(8, placeAbove ? anchorRect.top - rect.height - 4 : anchorRect.bottom + 4)}px`;
   }
   closeMenu() {
+    this.cancelHoverOpen?.(); this.cancelHoverClose?.(); this.menuHover = false;
     this.menuAnchor?.classList.remove('is-active'); this.menuAnchor = null;
+    this.highlightTarget?.(false);
     if (!this.menu) return;
     this.menu.removeListeners?.(); this.menu.remove(); this.menu = null; this.hide();
   }
   destroy() {
-    this.closeMenu(); this.cleanupDrag(); this.cancelHide(); this.root.removeEventListener('pointermove', this.pointerMove, true); this.surface.scroller.removeEventListener('scroll', this.scroll); this.handle.remove(); this.dropIndicator.remove();
+    this.closeMenu(); this.cleanupDrag(); this.cancelHide(); this.cancelHoverOpen?.(); this.cancelHoverClose?.(); this.highlightTarget?.(false); this.root.removeEventListener('pointermove', this.pointerMove, true); this.surface.scroller.removeEventListener('scroll', this.scroll); this.handle.remove(); this.dropIndicator.remove();
   }
 }
 module.exports = { BlockControls, resolveBlockDropTarget, applyColumnRightDrop, measureBlockContentRight };
