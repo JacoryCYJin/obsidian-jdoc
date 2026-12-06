@@ -1000,6 +1000,51 @@ const { VisualSurface } = require(path.join(rootDir, "src/visual-editor/surface.
 
       await titleView.onClose();
       console.log('PASS page top editable title & filename synchronization');
+
+      // Opt-in tree update watch & hierarchical A->B->C->D unread dot propagation
+      const {
+        watchKeyForNode,
+        isFileWatched,
+        collectUnreadFilePaths,
+        computeUnreadBadgeIds,
+        pruneDeletedPath,
+        migrateRenamedPath,
+      } = require(path.join(rootDir, 'src/tree/watch.js'));
+      const nodeD = { id: 'A/B/C/D.md', file: { path: 'A/B/C/D.md', stat: { mtime: 200 } }, folder: null, children: [] };
+      const nodeC = { id: 'A/B/C', file: { path: 'A/B/C.md', stat: { mtime: 100 } }, folder: { path: 'A/B/C' }, children: [nodeD] };
+      const nodeB = { id: 'A/B', file: null, folder: { path: 'A/B' }, children: [nodeC] };
+      const nodeA = { id: 'A', file: null, folder: { path: 'A' }, children: [nodeB] };
+      assert.strictEqual(watchKeyForNode(nodeC), 'A/B/C');
+      const watchedSet = new Set(['A/B']);
+      assert.strictEqual(isFileWatched('A/B/C/D.md', watchedSet), true);
+      assert.strictEqual(isFileWatched('A/B/C.md', watchedSet), true);
+      assert.strictEqual(isFileWatched('Other/Note.md', watchedSet), false);
+      const seenMap = { 'A/B/C.md': 100, 'A/B/C/D.md': 150 };
+      const unread = collectUnreadFilePaths([nodeA], watchedSet, seenMap);
+      assert.deepStrictEqual([...unread], ['A/B/C/D.md']);
+      const expanded = new Set();
+      assert.deepStrictEqual([...computeUnreadBadgeIds([nodeA], expanded, unread)], ['A']);
+      expanded.add('A');
+      assert.deepStrictEqual([...computeUnreadBadgeIds([nodeA], expanded, unread)], ['A/B']);
+      expanded.add('A/B');
+      assert.deepStrictEqual([...computeUnreadBadgeIds([nodeA], expanded, unread)], ['A/B/C']);
+      expanded.add('A/B/C');
+      assert.deepStrictEqual([...computeUnreadBadgeIds([nodeA], expanded, unread)], ['A/B/C/D.md']);
+      seenMap['A/B/C/D.md'] = 200;
+      const clearedUnread = collectUnreadFilePaths([nodeA], watchedSet, seenMap);
+      assert.strictEqual(clearedUnread.size, 0);
+      assert.strictEqual(computeUnreadBadgeIds([nodeA], new Set(), clearedUnread).size, 0);
+      assert.strictEqual(migrateRenamedPath(watchedSet, seenMap, 'A/B', 'A/B2'), true);
+      assert.strictEqual(watchedSet.has('A/B2'), true);
+      assert.strictEqual(seenMap['A/B2/C/D.md'], 200);
+      assert.strictEqual(pruneDeletedPath(watchedSet, seenMap, 'A/B2'), true);
+      assert.strictEqual(watchedSet.size, 0);
+      assert.strictEqual(Object.keys(seenMap).length, 0);
+      const treeCss = fs.readFileSync(path.join(rootDir, 'src/tree/styles.css'), 'utf8');
+      assert.ok(treeCss.includes('.fe-tree-watch-badge'));
+      assert.ok(/\.fe-tree-row\s*\{[^}]*cursor:\s*var\(--cursor,\s*default\)/.test(treeCss));
+      assert.ok(/\.fe-tree-icon\s*\{[^}]*pointer-events:\s*none/.test(treeCss));
+      console.log('PASS tree watch unread bubbling, folder-note matching, rename/delete migration');
     } finally {
       for (const [k, d] of Object.entries(prevGlobals)) {
         if (d) Object.defineProperty(globalThis, k, d); else delete globalThis[k];
