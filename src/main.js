@@ -62,6 +62,9 @@ class JDoc extends Plugin {
       autoOpenTree: true,
       defaultOutlinePinned: true,
       treeHidden: ["assets"],
+      treeWatchEnabled: false,
+      treeWatches: [],
+      treeWatchSeen: {},
       accentColor: "obsidian",
       ...stored,
     };
@@ -580,6 +583,15 @@ class JDocSettings extends require("obsidian").PluginSettingTab {
         .setValue((Array.isArray(this.plugin.data.treeHidden) ? this.plugin.data.treeHidden : ["assets"]).join(", "))
         .onChange(async value => {
           this.plugin.data.treeHidden = value.split(",").map(s => s.trim()).filter(Boolean);
+          await this.plugin.saveData(this.plugin.data);
+          for (const leaf of this.app.workspace.getLeavesOfType("jdoc-tree")) leaf.view?.render?.();
+        }));
+    new Setting(element)
+      .setName(t("目录更新提醒", "Watch tree updates"))
+      .setDesc(t("开启后，可在目录树右键对文件或文件夹开启更新提醒，外部写入时在图标右上角显示圆点提示。", "Allow watching files or folders in the wiki tree and show an unread dot when updated externally."))
+      .addToggle(toggle => toggle.setValue(!!this.plugin.data.treeWatchEnabled)
+        .onChange(async value => {
+          this.plugin.data.treeWatchEnabled = value;
           await this.plugin.saveData(this.plugin.data);
           for (const leaf of this.app.workspace.getLeavesOfType("jdoc-tree")) leaf.view?.render?.();
         }));

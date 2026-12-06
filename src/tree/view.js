@@ -3,6 +3,15 @@ const { buildTreeNodes, findNodeById, ancestorIdsForFile } = require("./model");
 const { moveNode, createChildItem, renameTreeNode, deleteTreeNode, convertFolderToWikiDoc } = require("./operations");
 const { createSvgElement } = require("../visual-editor/svg");
 const { t } = require("../i18n");
+const {
+  watchKeyForNode,
+  isFileWatched,
+  collectFilesUnderNode,
+  collectUnreadFilePaths,
+  computeUnreadBadgeIds,
+  pruneDeletedPath,
+  migrateRenamedPath,
+} = require("./watch");
 
 const TREE_VIEW_TYPE = "jdoc-tree";
 const DRAG_MIME = "text/jdoc-tree-node";
@@ -15,6 +24,10 @@ class JDocTreeView extends ItemView {
     this.mode = "wiki";
     this.expanded = new Set(Array.isArray(plugin.data.treeExpanded) ? plugin.data.treeExpanded : []);
     this.pins = new Set(Array.isArray(plugin.data.treePins) ? plugin.data.treePins : []);
+    this.watches = new Set(Array.isArray(plugin.data.treeWatches) ? plugin.data.treeWatches : []);
+    this.watchSeen = plugin.data.treeWatchSeen && typeof plugin.data.treeWatchSeen === "object" ? { ...plugin.data.treeWatchSeen } : {};
+    this.unreadPaths = new Set();
+    this.unreadBadgeIds = new Set();
     this.dragSourceId = null;
     this.dropState = null;
     this.refreshTimer = null;
@@ -122,9 +135,23 @@ class JDocTreeView extends ItemView {
       window.clearTimeout(this.refreshTimer);
       this.refreshTimer = window.setTimeout(() => this.render(), 80);
     };
-    this.registerEvent(this.app.vault.on("create", scheduleRender));
+    this.registerEvent(this.app.vault.on("create", file => {
+      if (this.isWatchEnabled() && file?.path && file.path === this.app.workspace.getActiveFile()?.path && isFileWatched(file.path, this.watches)) {
+        this.markFileSeen(file, { render: false });
+      }
+      scheduleRender();
+    }));
+    this.registerEvent(this.app.vault.on("modify", file => {
+      if (!this.isWatchEnabled() || !file?.path || !isFileWatched(file.path, this.watches)) return;
+      if (file.path === this.app.workspace.getActiveFile()?.path) {
+        this.markFileSeen(file, { render: false });
+        return;
+      }
+      scheduleRender();
+    }));
     this.registerEvent(this.app.vault.on("delete", file => {
       if (this.pins.delete(file.path)) this.persistPins();
+      if (pruneDeletedPath(this.watches, this.watchSeen, file.path)) this.persistWatchState();
       scheduleRender();
     }));
     this.registerEvent(this.app.vault.on("rename", (file, oldPath) => {
@@ -132,10 +159,11 @@ class JDocTreeView extends ItemView {
         this.pins.add(file.path);
         this.persistPins();
       }
+      if (migrateRenamedPath(this.watches, this.watchSeen, oldPath, file.path)) this.persistWatchState();
       scheduleRender();
     }));
-    this.registerEvent(this.app.workspace.on("active-leaf-change", () => this.updateActiveHighlight()));
-    this.registerEvent(this.app.workspace.on("file-open", () => this.updateActiveHighlight()));
+    this.registerEvent(this.app.workspace.on("active-leaf-change", () => this.handleActiveFileChange()));
+    this.registerEvent(this.app.workspace.on("file-open", () => this.handleActiveFileChange()));
 
     this.render();
   }
@@ -180,6 +208,67 @@ class JDocTreeView extends ItemView {
     else this.expanded.add(id);
     this.persistExpanded();
     this.render();
+  }
+
+  isWatchEnabled() {
+    return !!this.plugin?.data?.treeWatchEnabled;
+  }
+
+  persistWatchState() {
+    this.plugin.data.treeWatches = [...this.watches];
+    this.plugin.data.treeWatchSeen = { ...this.watchSeen };
+    void this.plugin.saveData(this.plugin.data);
+  }
+
+  isWatched(node) {
+    const key = watchKeyForNode(node);
+    return !!key && this.watches.has(key);
+  }
+
+  toggleWatch(node) {
+    const key = watchKeyForNode(node);
+    if (!key) return;
+    if (this.watches.has(key)) {
+      this.watches.delete(key);
+    } else {
+      this.watches.add(key);
+      for (const file of collectFilesUnderNode(node)) {
+        this.watchSeen[file.path] = Math.max(this.watchSeen[file.path] || 0, file.stat?.mtime || Date.now());
+      }
+    }
+    this.persistWatchState();
+    this.render();
+  }
+
+  markFileSeen(file, { render = true } = {}) {
+    if (!this.isWatchEnabled() || !file?.path || !isFileWatched(file.path, this.watches)) return false;
+    const nextSeen = Math.max(file.stat?.mtime || 0, Date.now());
+    const wasUnread = this.unreadPaths?.has(file.path) || (file.stat?.mtime || 0) > (this.watchSeen[file.path] || 0);
+    if (Object.hasOwn(this.watchSeen, file.path) && !wasUnread && this.watchSeen[file.path] >= nextSeen) return false;
+    this.watchSeen[file.path] = nextSeen;
+    this.persistWatchState();
+    if (render && wasUnread) this.render();
+    return wasUnread;
+  }
+
+  markNodeSeen(node) {
+    if (!this.isWatchEnabled()) return;
+    let changed = false;
+    for (const file of collectFilesUnderNode(node)) {
+      if (!isFileWatched(file.path, this.watches)) continue;
+      this.watchSeen[file.path] = Math.max(this.watchSeen[file.path] || 0, file.stat?.mtime || Date.now());
+      changed = true;
+    }
+    if (!changed) return;
+    this.persistWatchState();
+    this.render();
+  }
+
+  handleActiveFileChange() {
+    this.updateActiveHighlight();
+    if (!this.isWatchEnabled() || !this.watches.size) return;
+    const active = this.app.workspace.getActiveFile();
+    if (active) this.markFileSeen(active, { render: true });
   }
 
   clearDropIndicators() {
@@ -303,6 +392,14 @@ class JDocTreeView extends ItemView {
     }
     const pinned = this.isPinned(node);
     menu.addItem(item => item.setTitle(pinned ? t("取消标记", "Unpin") : t("标记", "Pin")).setIcon(pinned ? "pin-off" : "pin").onClick(() => this.togglePin(node)));
+    if (this.isWatchEnabled() && watchKeyForNode(node)) {
+      const watched = this.isWatched(node);
+      menu.addItem(item => item.setTitle(watched ? t("取消更新提醒", "Stop watching updates") : t("关注更新", "Watch for updates")).setIcon(watched ? "bell-off" : "bell").onClick(() => this.toggleWatch(node)));
+      const hasUnread = this.unreadBadgeIds?.has(node.id) || collectFilesUnderNode(node).some(file => this.unreadPaths?.has(file.path));
+      if (hasUnread) {
+        menu.addItem(item => item.setTitle(t("标为已读", "Mark as read")).setIcon("check").onClick(() => this.markNodeSeen(node)));
+      }
+    }
     if (node.file?.path || node.folder?.path) {
       menu.addItem(item => item.setTitle(t("在访达中显示", "Reveal in system explorer")).setIcon("folder-open").onClick(() => this.revealNodeInFolder(node)));
     }
@@ -323,6 +420,13 @@ class JDocTreeView extends ItemView {
     const scrollTop = this.listEl.scrollTop;
     const scrollLeft = this.listEl.scrollLeft;
     this.nodes = buildTreeNodes(this.app.vault.getRoot(), this.plugin.data.treeOrder || {}, this.mode, this.plugin.data.treeHidden);
+    if (this.isWatchEnabled() && this.watches.size) {
+      this.unreadPaths = collectUnreadFilePaths(this.nodes, this.watches, this.watchSeen);
+      this.unreadBadgeIds = computeUnreadBadgeIds(this.nodes, this.expanded, this.unreadPaths);
+    } else {
+      this.unreadPaths = new Set();
+      this.unreadBadgeIds = new Set();
+    }
     const activePath = this.app.workspace.getActiveFile()?.path || "";
     this.rowByPath = new Map();
     this.activeRowEl = null;
@@ -384,6 +488,11 @@ class JDocTreeView extends ItemView {
               d: "M8 1.5l1.95 3.95 4.36.63-3.15 3.07.74 4.34L8 11.44 4.1 13.49l.74-4.34-3.15-3.07 4.36-.63z",
             }],
           ]));
+        }
+        if (this.unreadBadgeIds?.has(node.id)) {
+          iconEl.createSpan({ cls: "fe-tree-unread-badge", attr: { "aria-hidden": "true" } });
+        } else if (this.isWatchEnabled() && this.isWatched(node)) {
+          iconEl.createSpan({ cls: "fe-tree-watch-badge", attr: { "aria-hidden": "true" } });
         }
 
         row.createSpan({ cls: "fe-tree-label", text: node.name, attr: { title: node.name } });
