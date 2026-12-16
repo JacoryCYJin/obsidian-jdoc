@@ -1169,6 +1169,14 @@ const { VisualSurface } = require(path.join(rootDir, "src/visual-editor/surface.
 
     perfDom.window.close();
     console.log("PASS jdoc performance optimizations");
+
+    // Verify CSS scanner safety and <5MB bundle size for dist/main.js
+    const distStyles = fs.readFileSync(path.join(rootDir, "dist/styles.css"), "utf8");
+    assert.ok(!/\bscrollbar-(width|color)\b/.test(distStyles), "Expected dist/styles.css not to use scrollbar-width/scrollbar-color");
+    const distMainSize = fs.statSync(path.join(rootDir, "dist/main.js")).size;
+    assert.ok(distMainSize < 5 * 1024 * 1024, `Expected dist/main.js < 5 MB, got ${distMainSize}`);
+    console.log(`PASS dist/styles.css scanner safety & dist/main.js size (${(distMainSize / 1024 / 1024).toFixed(2)} MB < 5 MB)`);
+
     console.log("JDOC_ALL_TESTS_OK");
   } finally {
     window.clearTimeout(undefined);
