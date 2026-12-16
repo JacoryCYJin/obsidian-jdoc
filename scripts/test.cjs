@@ -1045,6 +1045,122 @@ const { VisualSurface } = require(path.join(rootDir, "src/visual-editor/surface.
       assert.ok(/\.fe-tree-row\s*\{[^}]*cursor:\s*var\(--cursor,\s*default\)/.test(treeCss));
       assert.ok(/\.fe-tree-icon\s*\{[^}]*pointer-events:\s*none/.test(treeCss));
       console.log('PASS tree watch unread bubbling, folder-note matching, rename/delete migration');
+
+      // Prevent duplicate JDoc tree leaves across reload, deferred view, placeholder, and concurrent activation
+      const { TREE_VIEW_TYPE, findTreeLeaves, registerJDocTree } = require(path.join(rootDir, 'src/tree/view.js'));
+      const runTreeHarness = ({ leaves = [], autoOpenTree = true, slowSetViewState = false } = {}) => {
+        let getLeftLeafCalls = 0;
+        let revealCalls = [];
+        let layoutReadyCb = null;
+        const allLeaves = leaves.slice();
+        const makeLeaf = (initial = {}) => {
+          let stateType = initial.stateType ?? 'empty';
+          let viewType = initial.viewType ?? 'empty';
+          const leaf = {
+            isDeferred: Boolean(initial.isDeferred),
+            view: {
+              getViewType: () => viewType,
+              emptyState: initial.emptyState || null,
+            },
+            getViewState: () => ({ type: stateType }),
+            setViewState: async next => {
+              if (slowSetViewState) await new Promise(r => setTimeout(r, 10));
+              stateType = next.type;
+              viewType = next.type;
+              leaf.isDeferred = false;
+              if (leaf.view) leaf.view.emptyState = null;
+            },
+          };
+          return leaf;
+        };
+        const hydratedLeaves = allLeaves.map(l => makeLeaf(l));
+        const workspace = {
+          getLeavesOfType: type => hydratedLeaves.filter(l => l.view?.getViewType?.() === type),
+          iterateAllLeaves: cb => hydratedLeaves.forEach(cb),
+          getLeftLeaf: () => {
+            getLeftLeafCalls += 1;
+            const created = makeLeaf();
+            hydratedLeaves.push(created);
+            return created;
+          },
+          revealLeaf: leaf => { revealCalls.push(leaf); },
+          onLayoutReady: cb => { layoutReadyCb = cb; },
+        };
+        const cleanups = [];
+        const mockTreePlugin = {
+          app: { workspace },
+          data: { autoOpenTree },
+          unloading: false,
+          registerView() {},
+          addCommand() {},
+          register(fn) { cleanups.push(fn); },
+        };
+        registerJDocTree(mockTreePlugin);
+        return {
+          plugin: mockTreePlugin,
+          hydratedLeaves,
+          triggerLayoutReady: async () => {
+            layoutReadyCb?.();
+            await new Promise(r => setTimeout(r, 20));
+          },
+          getStats: () => ({ getLeftLeafCalls, revealCalls, leafCount: hydratedLeaves.length }),
+        };
+      };
+
+      // 1. Existing hydrated jdoc-tree leaf
+      {
+        const h = runTreeHarness({ leaves: [{ viewType: TREE_VIEW_TYPE, stateType: TREE_VIEW_TYPE }] });
+        assert.strictEqual(findTreeLeaves(h.plugin.app.workspace).length, 1);
+        await h.triggerLayoutReady();
+        assert.strictEqual(h.getStats().getLeftLeafCalls, 0);
+        const reused = await h.plugin.activateTreeView();
+        assert.strictEqual(reused, h.hydratedLeaves[0]);
+        assert.strictEqual(h.getStats().getLeftLeafCalls, 0);
+      }
+
+      // 2. Existing deferred jdoc-tree leaf
+      {
+        const h = runTreeHarness({ leaves: [{ isDeferred: true, viewType: 'empty', stateType: TREE_VIEW_TYPE }] });
+        assert.strictEqual(findTreeLeaves(h.plugin.app.workspace).length, 1);
+        await h.triggerLayoutReady();
+        assert.strictEqual(h.getStats().getLeftLeafCalls, 0);
+        const reused = await h.plugin.activateTreeView();
+        assert.strictEqual(reused, h.hydratedLeaves[0]);
+        assert.strictEqual(h.getStats().getLeftLeafCalls, 0);
+        assert.strictEqual(h.hydratedLeaves[0].isDeferred, true);
+      }
+
+      // 3. Existing unloaded placeholder leaf with emptyState.type === 'jdoc-tree'
+      {
+        const h = runTreeHarness({
+          leaves: [{ isDeferred: false, viewType: 'empty', stateType: 'empty', emptyState: { type: TREE_VIEW_TYPE } }],
+        });
+        assert.strictEqual(findTreeLeaves(h.plugin.app.workspace).length, 1);
+        await h.triggerLayoutReady();
+        assert.strictEqual(h.getStats().getLeftLeafCalls, 0);
+        const restored = await h.plugin.activateTreeView();
+        assert.strictEqual(restored, h.hydratedLeaves[0]);
+        assert.strictEqual(h.getStats().getLeftLeafCalls, 0);
+        assert.strictEqual(h.hydratedLeaves[0].view.getViewType(), TREE_VIEW_TYPE);
+      }
+
+      // 4. Concurrent activateTreeView calls only allocate one left leaf
+      {
+        const h = runTreeHarness({ leaves: [], slowSetViewState: true });
+        const [a, b] = await Promise.all([h.plugin.activateTreeView(), h.plugin.activateTreeView()]);
+        assert.strictEqual(a, b);
+        assert.strictEqual(h.getStats().getLeftLeafCalls, 1);
+        assert.strictEqual(h.getStats().leafCount, 1);
+      }
+
+      // 5. No existing leaf and autoOpenTree !== false opens exactly one leaf on layout ready
+      {
+        const h = runTreeHarness({ leaves: [], autoOpenTree: true });
+        await h.triggerLayoutReady();
+        assert.strictEqual(h.getStats().getLeftLeafCalls, 1);
+        assert.strictEqual(h.getStats().leafCount, 1);
+      }
+      console.log('PASS prevent duplicate jdoc-tree leaves across reload, deferred, placeholder, and concurrency');
     } finally {
       for (const [k, d] of Object.entries(prevGlobals)) {
         if (d) Object.defineProperty(globalThis, k, d); else delete globalThis[k];
