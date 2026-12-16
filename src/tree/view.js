@@ -591,27 +591,65 @@ class JDocTreeView extends ItemView {
   }
 }
 
+function isTreeLeaf(leaf) {
+  if (!leaf) return false;
+  if (leaf.view?.getViewType?.() === TREE_VIEW_TYPE) return true;
+  if (leaf.getViewState?.()?.type === TREE_VIEW_TYPE) return true;
+  if (leaf.view?.emptyState?.type === TREE_VIEW_TYPE) return true;
+  return false;
+}
+
+function findTreeLeaves(workspace) {
+  const found = [];
+  const seen = new Set();
+  const push = leaf => {
+    if (!leaf || seen.has(leaf)) return;
+    seen.add(leaf);
+    found.push(leaf);
+  };
+  for (const leaf of workspace.getLeavesOfType?.(TREE_VIEW_TYPE) || []) push(leaf);
+  workspace.iterateAllLeaves?.(leaf => {
+    if (isTreeLeaf(leaf)) push(leaf);
+  });
+  return found;
+}
+
 function registerJDocTree(plugin) {
   plugin.registerView(TREE_VIEW_TYPE, leaf => new JDocTreeView(leaf, plugin));
-  const activate = async () => {
-    const existing = plugin.app.workspace.getLeavesOfType(TREE_VIEW_TYPE);
-    if (existing.length) {
-      plugin.app.workspace.revealLeaf(existing[0]);
-      return existing[0];
-    }
-    const leaf = plugin.app.workspace.getLeftLeaf(false) || plugin.app.workspace.getLeftLeaf(true);
-    if (!leaf) return null;
-    await leaf.setViewState({ type: TREE_VIEW_TYPE, active: true });
-    plugin.app.workspace.revealLeaf(leaf);
-    return leaf;
+  let pendingActivate = null;
+  const activate = () => {
+    if (pendingActivate) return pendingActivate;
+    pendingActivate = (async () => {
+      const existing = findTreeLeaves(plugin.app.workspace);
+      if (existing.length) {
+        const target = existing[0];
+        if (target.view?.getViewType?.() !== TREE_VIEW_TYPE && !target.isDeferred && typeof target.setViewState === "function") {
+          await target.setViewState({ type: TREE_VIEW_TYPE, active: true });
+        }
+        plugin.app.workspace.revealLeaf(target);
+        return target;
+      }
+      const leaf = plugin.app.workspace.getLeftLeaf(false) || plugin.app.workspace.getLeftLeaf(true);
+      if (!leaf) return null;
+      await leaf.setViewState({ type: TREE_VIEW_TYPE, active: true });
+      plugin.app.workspace.revealLeaf(leaf);
+      return leaf;
+    })().finally(() => {
+      pendingActivate = null;
+    });
+    return pendingActivate;
   };
   plugin.activateTreeView = activate;
   plugin.addCommand({ id: "open-tree", name: t("打开目录树", "Open wiki tree"), callback: () => void activate() });
   plugin.app.workspace.onLayoutReady(() => {
-    if (plugin.data?.autoOpenTree !== false && !plugin.app.workspace.getLeavesOfType(TREE_VIEW_TYPE).length) {
-      void activate();
-    }
+    const timer = window.setTimeout(() => {
+      if (plugin.unloading || plugin.data?.autoOpenTree === false) return;
+      if (!findTreeLeaves(plugin.app.workspace).length) {
+        void activate();
+      }
+    }, 0);
+    plugin.register?.(() => window.clearTimeout(timer));
   });
 }
 
-module.exports = { TREE_VIEW_TYPE, JDocTreeView, registerJDocTree };
+module.exports = { TREE_VIEW_TYPE, JDocTreeView, isTreeLeaf, findTreeLeaves, registerJDocTree };
