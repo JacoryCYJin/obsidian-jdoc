@@ -16,7 +16,7 @@ const sdkDir = path.join("node_modules", "@excalidraw", "excalidraw", "dist", "p
   });
   const excalidrawCss = cssResult.outputFiles[0].text;
 
-  const runtimeResult = esbuild.buildSync({
+  const runtimeResult = await esbuild.build({
     entryPoints: ["src/board/editor.jsx"],
     bundle: true,
     platform: "browser",
@@ -29,6 +29,24 @@ const sdkDir = path.join("node_modules", "@excalidraw", "excalidraw", "dist", "p
       "import.meta.url": '""',
       "__JDOC_EXCALIDRAW_CSS__": JSON.stringify(excalidrawCss),
     },
+    plugins: [{
+      name: "trim-excalidraw",
+      setup(build) {
+        build.onResolve({ filter: /^@excalidraw\/mermaid-to-excalidraw$/ }, () => ({
+          path: "stub-mermaid",
+          namespace: "stub",
+        }));
+        build.onLoad({ filter: /^stub-mermaid$/, namespace: "stub" }, () => ({
+          contents: 'export const parseMermaidToExcalidraw = async () => { throw new Error("Mermaid import is disabled"); };',
+          loader: "js",
+        }));
+        build.onLoad({ filter: /@excalidraw\/excalidraw\/dist\/prod\/locales\/.*\.js$/ }, args => {
+          const base = path.basename(args.path);
+          if (/^(zh-CN|en)-/i.test(base)) return null;
+          return { contents: "export default {};", loader: "js" };
+        });
+      },
+    }],
     minify: !dev,
     legalComments: "none",
     write: false,

@@ -57,12 +57,6 @@
   min-height: 0;
   overflow: auto;
   padding: 6px 6px 24px;
-  scrollbar-width: thin;
-  scrollbar-color: transparent transparent;
-}
-
-.fe-tree-list.is-scrolling {
-  scrollbar-color: color-mix(in srgb, var(--text-muted) 32%, transparent) transparent;
 }
 
 .fe-tree-list::-webkit-scrollbar {
