@@ -1170,6 +1170,139 @@ const { VisualSurface } = require(path.join(rootDir, "src/visual-editor/surface.
     perfDom.window.close();
     console.log("PASS jdoc performance optimizations");
 
+    // Document search & cross-platform shortcut tests
+    {
+      const { Editor } = require("@tiptap/core");
+      const {
+        SEARCH_KEY,
+        DocumentSearch,
+        findDocumentMatches,
+        isWindowsOrLinux,
+        isFindShortcut,
+        isFindNextShortcut,
+      } = require(path.join(rootDir, "src/visual-editor/search.js"));
+      const { editorExtensions } = require(path.join(rootDir, "src/visual-editor/schema.js"));
+
+      assert.strictEqual(isWindowsOrLinux({ platform: "MacIntel" }), false);
+      assert.strictEqual(isWindowsOrLinux({ platform: "Win32" }), true);
+      assert.strictEqual(isWindowsOrLinux({ platform: "Linux x86_64" }), true);
+      assert.strictEqual(isWindowsOrLinux({ userAgentData: { platform: "Windows" } }), true);
+
+      assert.strictEqual(isFindShortcut({ code: "KeyF", metaKey: true, ctrlKey: false }, { platform: "MacIntel" }), true);
+      assert.strictEqual(isFindShortcut({ code: "KeyF", metaKey: false, ctrlKey: true }, { platform: "MacIntel" }), false);
+      assert.strictEqual(isFindShortcut({ code: "KeyF", metaKey: false, ctrlKey: true }, { platform: "Win32" }), true);
+      assert.strictEqual(isFindShortcut({ code: "KeyF", metaKey: true, ctrlKey: false }, { platform: "Win32" }), false);
+      assert.strictEqual(isFindShortcut({ code: "KeyF", metaKey: false, ctrlKey: true, shiftKey: true }, { platform: "Win32" }), false);
+      assert.strictEqual(isFindShortcut({ code: "KeyF", metaKey: false, ctrlKey: true, isComposing: true }, { platform: "Win32" }), false);
+      assert.deepStrictEqual(isFindNextShortcut({ key: "F3", shiftKey: false }), { direction: 1 });
+      assert.deepStrictEqual(isFindNextShortcut({ key: "F3", shiftKey: true }), { direction: -1 });
+      assert.strictEqual(isFindNextShortcut({ key: "F3", ctrlKey: true }), null);
+
+      const searchDom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>");
+      const sPrevGlobals = {};
+      for (const k of ["window", "document", "HTMLElement", "Node", "navigator", "getComputedStyle"]) {
+        sPrevGlobals[k] = Object.getOwnPropertyDescriptor(globalThis, k);
+        Object.defineProperty(globalThis, k, { configurable: true, writable: true, value: searchDom.window[k] });
+      }
+      try {
+        const root = searchDom.window.document.getElementById("root");
+        const mount = searchDom.window.document.createElement("div");
+        root.appendChild(mount);
+        const ed = new Editor({
+          element: mount,
+          extensions: editorExtensions(null, "test-search.md"),
+          content: "<p><strong>相</strong>似三角形与相似比</p><p>Code <code>ABC</code> and abc</p>",
+        });
+        const hits = findDocumentMatches(ed.state.doc, "相似");
+        assert.strictEqual(hits.length, 2);
+        assert.strictEqual(ed.state.doc.textBetween(hits[0].from, hits[0].to), "相似");
+        assert.strictEqual(ed.state.doc.textBetween(hits[1].from, hits[1].to), "相似");
+        assert.strictEqual(findDocumentMatches(ed.state.doc, "abc", { caseSensitive: false }).length, 2);
+        assert.strictEqual(findDocumentMatches(ed.state.doc, "abc", { caseSensitive: true }).length, 1);
+
+        const searchCtrl = new DocumentSearch({ root, editor: ed, toolbar: { hidden: true } });
+        searchCtrl.open();
+        assert.strictEqual(searchCtrl.isOpen(), true);
+        searchCtrl.applyQuery("相似", { scroll: false });
+        assert.strictEqual(searchCtrl.countEl.textContent, "1 / 2");
+        searchCtrl.step(1);
+        assert.strictEqual(searchCtrl.countEl.textContent, "2 / 2");
+        searchCtrl.step(1);
+        assert.strictEqual(searchCtrl.countEl.textContent, "1 / 2");
+        assert.strictEqual(SEARCH_KEY.getState(ed.state).matches.length, 2);
+        searchCtrl.close({ focusEditor: false });
+        assert.strictEqual(searchCtrl.isOpen(), false);
+        assert.strictEqual(SEARCH_KEY.getState(ed.state).matches.length, 0);
+        searchCtrl.destroy();
+        ed.destroy();
+      } finally {
+        for (const [k, d] of Object.entries(sPrevGlobals)) {
+          if (d) Object.defineProperty(globalThis, k, d);
+          else delete globalThis[k];
+        }
+        searchDom.window.close();
+      }
+      console.log("PASS document search (Cmd+F / Ctrl+F / F3 / cross-format match / case sensitivity)");
+    }
+
+    // LaTeX math parsing, round-trip & non-math isolation tests
+    {
+      const { Editor } = require("@tiptap/core");
+      const { editorExtensions } = require(path.join(rootDir, "src/visual-editor/schema.js"));
+      const mathDom = new JSDOM("<!doctype html><html><body><div id='mroot'></div></body></html>");
+      const mPrevGlobals = {};
+      for (const k of ["window", "document", "HTMLElement", "Node", "navigator", "getComputedStyle"]) {
+        mPrevGlobals[k] = Object.getOwnPropertyDescriptor(globalThis, k);
+        Object.defineProperty(globalThis, k, { configurable: true, writable: true, value: mathDom.window[k] });
+      }
+      try {
+        const mathSrc = [
+          "普通公式 $y=ax^2+bx+c$ 与加粗 **$a\\neq 0$**。",
+          "",
+          "| 角度 | $\\sin\\alpha$ |",
+          "| --- | --- |",
+          "| $30^\\circ$ | $\\frac{1}{2}$ |",
+          "",
+          "$$",
+          "x = \\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}",
+          "$$",
+          "",
+          "代码 `$HOME` 与价格 $100 到 $200 不变。",
+        ].join("\n");
+        const mCodec = new DocumentCodec(mathDom.window.document, { sourcePath: "math.md" });
+        const mHtml = mCodec.parse(mathSrc);
+        assert.strictEqual(mCodec.unsupported.length, 0);
+        assert.ok(mHtml.includes('data-fe-math-inline="true"'));
+        assert.ok(mHtml.includes('data-fe-math-block="true"'));
+        assert.ok(!mHtml.includes('data-latex="HOME'));
+        assert.ok(!mHtml.includes('data-latex="100'));
+
+        const mount = mathDom.window.document.getElementById("mroot");
+        const ed = new Editor({
+          element: mount,
+          extensions: editorExtensions(null, "math.md"),
+          content: mHtml,
+        });
+        const json = ed.getJSON();
+        mCodec.bind(json);
+        assert.strictEqual(mCodec.serialize(json), mathSrc);
+
+        // Verify edited formula node serializes cleanly without cached raw
+        const editedJson = JSON.parse(JSON.stringify(json));
+        editedJson.content[0].content[1].attrs.latex = "y=x^2";
+        const editedOut = mCodec.serialize(editedJson);
+        assert.ok(editedOut.includes("$y=x^2$"));
+        ed.destroy();
+      } finally {
+        for (const [k, d] of Object.entries(mPrevGlobals)) {
+          if (d) Object.defineProperty(globalThis, k, d);
+          else delete globalThis[k];
+        }
+        mathDom.window.close();
+      }
+      console.log("PASS LaTeX math inline/block parsing, table support, price/code isolation & round-trip");
+    }
+
     // Verify CSS scanner safety and <5MB bundle size for dist/main.js
     const distStyles = fs.readFileSync(path.join(rootDir, "dist/styles.css"), "utf8");
     assert.ok(!/\bscrollbar-(width|color)\b/.test(distStyles), "Expected dist/styles.css not to use scrollbar-width/scrollbar-color");

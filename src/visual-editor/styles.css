@@ -56,6 +56,7 @@
 .fe-rich-callout-icon svg { width: 19px; height: 19px; }
 .fe-rich-view .fe-rich-callout input.fe-rich-callout-title,
 .fe-rich-callout .fe-rich-callout-title { grid-area: 1 / 2; display: none; width: 100%; height: auto; padding: 0; background: transparent; border: 0; box-shadow: none; font-size: 1em; font-weight: 650; }
+.fe-rich-view .fe-rich-callout.has-title input.fe-rich-callout-title,
 .fe-rich-callout.has-title .fe-rich-callout-title { display: block; }
 .fe-rich-callout-body { grid-area: 1 / 2; min-width: 0; }
 .fe-rich-callout.has-title .fe-rich-callout-body { grid-row: 2; margin-top: 6px; }
@@ -145,15 +146,30 @@
 .fe-rich-callout-control:hover { background: var(--background-modifier-hover); }
 .fe-rich-callout-control svg { width: 16px; height: 16px; }
 .fe-rich-callout-popover { position: fixed; z-index: 1000; box-sizing: border-box; width: 304px; max-width: calc(100vw - 16px); padding: 12px; border: 1px solid var(--background-modifier-border); border-radius: 8px; background: var(--background-primary); box-shadow: 0 8px 28px rgb(0 0 0 / .16); color: var(--text-normal); font-family: var(--font-interface); }
+.fe-rich-emoji-picker { width: 312px; padding: 0; overflow: hidden; }
+.fe-rich-callout-tabs { display: flex; gap: 16px; padding: 8px 12px 0; border-bottom: 1px solid var(--background-modifier-border); }
+.fe-rich-callout-tab { height: 28px; padding: 0 2px 6px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; box-shadow: none; color: var(--text-muted); font-size: 13px; font-weight: 500; cursor: pointer; }
+.fe-rich-callout-tab:hover { background: transparent; color: var(--text-normal); }
+.fe-rich-callout-tab.is-active { border-bottom-color: var(--interactive-accent); background: transparent; color: var(--text-normal); font-weight: 600; }
+.fe-rich-callout-search-wrap { padding: 8px 12px 4px; }
 .fe-rich-callout-popover input { box-sizing: border-box; width: 100%; height: 32px; padding: 4px 8px; border: 1px solid var(--background-modifier-border); border-radius: 4px; background: var(--background-primary); color: var(--text-normal); box-shadow: none; }
 .fe-rich-callout-popover input:focus { border-color: var(--interactive-accent); }
 .fe-rich-callout-menu-label { margin-bottom: 8px; color: var(--text-muted); font-size: 12px; }
 .fe-rich-callout-menu-label:not(:first-child) { margin-top: 12px; }
-.fe-rich-callout-emojis { display: grid; grid-template-columns: repeat(8, 32px); gap: 4px; max-height: 264px; margin-top: 8px; overflow-y: auto; }
-.fe-rich-callout-emoji { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 4px; background: transparent; box-shadow: none; font-size: 20px; line-height: 1; cursor: pointer; }
+.fe-rich-callout-scroll { position: relative; max-height: 248px; padding: 0 12px 8px; overflow-y: auto; }
+.fe-rich-callout-section-title { position: sticky; top: 0; z-index: 1; padding: 6px 2px 4px; background: var(--background-primary); color: var(--text-muted); font-size: 11.5px; font-weight: 600; }
+.fe-rich-callout-grid { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 2px; padding: 2px 0; }
+.fe-rich-callout-emoji { display: inline-flex; align-items: center; justify-content: center; width: 100%; height: 33px; padding: 0; border: 0; border-radius: 6px; background: transparent; box-shadow: none; font-size: 20px; line-height: 1; cursor: pointer; }
+.fe-rich-callout-line-icon svg { width: 18px; height: 18px; color: var(--text-normal); }
 .fe-rich-callout-emoji:hover, .fe-rich-callout-emoji.is-selected { background: var(--background-modifier-hover); }
-.fe-rich-callout-emoji.is-selected { outline: 1px solid var(--interactive-accent); }
+.fe-rich-callout-emoji.is-selected { outline: none; box-shadow: inset 0 0 0 1.5px var(--interactive-accent); }
 .fe-rich-callout-emoji-empty { grid-column: 1 / -1; padding: 20px 0; color: var(--text-muted); text-align: center; font-size: 13px; }
+.fe-rich-callout-footer { display: flex; align-items: center; justify-content: space-around; padding: 6px 10px; border-top: 1px solid var(--background-modifier-border); background: var(--background-primary); }
+.fe-rich-callout-footer[hidden] { display: none; }
+.fe-rich-callout-nav { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 26px; padding: 0; border: 0; border-radius: 5px; background: transparent; box-shadow: none; color: var(--text-muted); cursor: pointer; }
+.fe-rich-callout-nav:hover { background: var(--background-modifier-hover); color: var(--text-normal); }
+.fe-rich-callout-nav.is-active { background: var(--background-modifier-hover); color: var(--interactive-accent); }
+.fe-rich-callout-nav svg { width: 15px; height: 15px; }
 .fe-rich-callout-color-panel { width: 224px; padding: 10px; border-radius: 8px; }
 .fe-rich-callout-color-panel .fe-rich-callout-menu-label { margin-bottom: 6px; font-size: 11.5px; }
 .fe-rich-callout-color-panel .fe-rich-callout-menu-label:not(:first-child) { margin-top: 10px; }
@@ -463,101 +479,129 @@
 }
 .fe-rich-date-popover button.fe-rich-date-action:hover { background: var(--background-modifier-hover); }
 
-body[data-jdoc-accent="blue"] :is(.fe-rich-view, .fe-tree-view, .fe-reminders, .fe-grid-modal, .fe-menu, .fe-selection, .fe-rich-block-menu, .fe-rich-table-toolbar, .fe-rich-table-popover, .fe-rich-date-popover, .fe-rich-code-lang-menu, .fe-rich-color-popover) {
+body[data-jdoc-accent="blue"] :is(.fe-rich-view, .fe-tree-view, .fe-reminders, .fe-grid-modal, .fe-menu, .fe-selection, .fe-rich-block-menu, .fe-rich-table-toolbar, .fe-rich-table-popover, .fe-rich-date-popover, .fe-rich-code-lang-menu, .fe-rich-color-popover, .fe-rich-callout-popover) {
   --interactive-accent: #002FA7;
   --interactive-accent-hover: color-mix(in srgb, #002FA7 86%, #000000);
   --fe-accent-soft: #D6DEF1;
   --fe-outline-active: #3370ff;
   --fe-outline-hover: #1456f0;
 }
-.theme-dark[data-jdoc-accent="blue"] :is(.fe-rich-view, .fe-tree-view, .fe-reminders, .fe-grid-modal, .fe-menu, .fe-selection, .fe-rich-block-menu, .fe-rich-table-toolbar, .fe-rich-table-popover, .fe-rich-date-popover, .fe-rich-code-lang-menu, .fe-rich-color-popover) {
+.theme-dark[data-jdoc-accent="blue"] :is(.fe-rich-view, .fe-tree-view, .fe-reminders, .fe-grid-modal, .fe-menu, .fe-selection, .fe-rich-block-menu, .fe-rich-table-toolbar, .fe-rich-table-popover, .fe-rich-date-popover, .fe-rich-code-lang-menu, .fe-rich-color-popover, .fe-rich-callout-popover) {
   --interactive-accent: color-mix(in srgb, #002FA7 76%, #ffffff);
   --interactive-accent-hover: color-mix(in srgb, #002FA7 64%, #ffffff);
   --fe-accent-soft: color-mix(in srgb, #002FA7 28%, transparent);
   --fe-outline-active: #4e83fd;
   --fe-outline-hover: #82a7fc;
 }
-body[data-jdoc-accent="red"] :is(.fe-rich-view, .fe-tree-view, .fe-reminders, .fe-grid-modal, .fe-menu, .fe-selection, .fe-rich-block-menu, .fe-rich-table-toolbar, .fe-rich-table-popover, .fe-rich-date-popover, .fe-rich-code-lang-menu, .fe-rich-color-popover) {
+body[data-jdoc-accent="red"] :is(.fe-rich-view, .fe-tree-view, .fe-reminders, .fe-grid-modal, .fe-menu, .fe-selection, .fe-rich-block-menu, .fe-rich-table-toolbar, .fe-rich-table-popover, .fe-rich-date-popover, .fe-rich-code-lang-menu, .fe-rich-color-popover, .fe-rich-callout-popover) {
   --interactive-accent: #C83E37;
   --interactive-accent-hover: color-mix(in srgb, #C83E37 86%, #000000);
   --fe-accent-soft: #F6E0DF;
   --fe-outline-active: #f54a45;
   --fe-outline-hover: #d83931;
 }
-.theme-dark[data-jdoc-accent="red"] :is(.fe-rich-view, .fe-tree-view, .fe-reminders, .fe-grid-modal, .fe-menu, .fe-selection, .fe-rich-block-menu, .fe-rich-table-toolbar, .fe-rich-table-popover, .fe-rich-date-popover, .fe-rich-code-lang-menu, .fe-rich-color-popover) {
+.theme-dark[data-jdoc-accent="red"] :is(.fe-rich-view, .fe-tree-view, .fe-reminders, .fe-grid-modal, .fe-menu, .fe-selection, .fe-rich-block-menu, .fe-rich-table-toolbar, .fe-rich-table-popover, .fe-rich-date-popover, .fe-rich-code-lang-menu, .fe-rich-color-popover, .fe-rich-callout-popover) {
   --interactive-accent: color-mix(in srgb, #C83E37 76%, #ffffff);
   --interactive-accent-hover: color-mix(in srgb, #C83E37 64%, #ffffff);
   --fe-accent-soft: color-mix(in srgb, #C83E37 28%, transparent);
   --fe-outline-active: #ff6b66;
   --fe-outline-hover: #ff9490;
 }
-body[data-jdoc-accent="orange"] :is(.fe-rich-view, .fe-tree-view, .fe-reminders, .fe-grid-modal, .fe-menu, .fe-selection, .fe-rich-block-menu, .fe-rich-table-toolbar, .fe-rich-table-popover, .fe-rich-date-popover, .fe-rich-code-lang-menu, .fe-rich-color-popover) {
+body[data-jdoc-accent="orange"] :is(.fe-rich-view, .fe-tree-view, .fe-reminders, .fe-grid-modal, .fe-menu, .fe-selection, .fe-rich-block-menu, .fe-rich-table-toolbar, .fe-rich-table-popover, .fe-rich-date-popover, .fe-rich-code-lang-menu, .fe-rich-color-popover, .fe-rich-callout-popover) {
   --interactive-accent: #D96B27;
   --interactive-accent-hover: color-mix(in srgb, #D96B27 86%, #000000);
   --fe-accent-soft: #F9E7DC;
   --fe-outline-active: #f07c20;
   --fe-outline-hover: #d4620a;
 }
-.theme-dark[data-jdoc-accent="orange"] :is(.fe-rich-view, .fe-tree-view, .fe-reminders, .fe-grid-modal, .fe-menu, .fe-selection, .fe-rich-block-menu, .fe-rich-table-toolbar, .fe-rich-table-popover, .fe-rich-date-popover, .fe-rich-code-lang-menu, .fe-rich-color-popover) {
+.theme-dark[data-jdoc-accent="orange"] :is(.fe-rich-view, .fe-tree-view, .fe-reminders, .fe-grid-modal, .fe-menu, .fe-selection, .fe-rich-block-menu, .fe-rich-table-toolbar, .fe-rich-table-popover, .fe-rich-date-popover, .fe-rich-code-lang-menu, .fe-rich-color-popover, .fe-rich-callout-popover) {
   --interactive-accent: color-mix(in srgb, #D96B27 76%, #ffffff);
   --interactive-accent-hover: color-mix(in srgb, #D96B27 64%, #ffffff);
   --fe-accent-soft: color-mix(in srgb, #D96B27 28%, transparent);
   --fe-outline-active: #ff9442;
   --fe-outline-hover: #ffb375;
 }
-body[data-jdoc-accent="yellow"] :is(.fe-rich-view, .fe-tree-view, .fe-reminders, .fe-grid-modal, .fe-menu, .fe-selection, .fe-rich-block-menu, .fe-rich-table-toolbar, .fe-rich-table-popover, .fe-rich-date-popover, .fe-rich-code-lang-menu, .fe-rich-color-popover) {
+body[data-jdoc-accent="yellow"] :is(.fe-rich-view, .fe-tree-view, .fe-reminders, .fe-grid-modal, .fe-menu, .fe-selection, .fe-rich-block-menu, .fe-rich-table-toolbar, .fe-rich-table-popover, .fe-rich-date-popover, .fe-rich-code-lang-menu, .fe-rich-color-popover, .fe-rich-callout-popover) {
   --interactive-accent: #C89214;
   --interactive-accent-hover: color-mix(in srgb, #C89214 86%, #000000);
   --fe-accent-soft: #F6EDD9;
   --fe-outline-active: #d99200;
   --fe-outline-hover: #b57600;
 }
-.theme-dark[data-jdoc-accent="yellow"] :is(.fe-rich-view, .fe-tree-view, .fe-reminders, .fe-grid-modal, .fe-menu, .fe-selection, .fe-rich-block-menu, .fe-rich-table-toolbar, .fe-rich-table-popover, .fe-rich-date-popover, .fe-rich-code-lang-menu, .fe-rich-color-popover) {
+.theme-dark[data-jdoc-accent="yellow"] :is(.fe-rich-view, .fe-tree-view, .fe-reminders, .fe-grid-modal, .fe-menu, .fe-selection, .fe-rich-block-menu, .fe-rich-table-toolbar, .fe-rich-table-popover, .fe-rich-date-popover, .fe-rich-code-lang-menu, .fe-rich-color-popover, .fe-rich-callout-popover) {
   --interactive-accent: color-mix(in srgb, #C89214 76%, #ffffff);
   --interactive-accent-hover: color-mix(in srgb, #C89214 64%, #ffffff);
   --fe-accent-soft: color-mix(in srgb, #C89214 28%, transparent);
   --fe-outline-active: #f5b82e;
   --fe-outline-hover: #ffd066;
 }
-body[data-jdoc-accent="green"] :is(.fe-rich-view, .fe-tree-view, .fe-reminders, .fe-grid-modal, .fe-menu, .fe-selection, .fe-rich-block-menu, .fe-rich-table-toolbar, .fe-rich-table-popover, .fe-rich-date-popover, .fe-rich-code-lang-menu, .fe-rich-color-popover) {
+body[data-jdoc-accent="green"] :is(.fe-rich-view, .fe-tree-view, .fe-reminders, .fe-grid-modal, .fe-menu, .fe-selection, .fe-rich-block-menu, .fe-rich-table-toolbar, .fe-rich-table-popover, .fe-rich-date-popover, .fe-rich-code-lang-menu, .fe-rich-color-popover, .fe-rich-callout-popover) {
   --interactive-accent: #146C5E;
   --interactive-accent-hover: color-mix(in srgb, #146C5E 86%, #000000);
   --fe-accent-soft: #D9E7E5;
   --fe-outline-active: #00a870;
   --fe-outline-hover: #008858;
 }
-.theme-dark[data-jdoc-accent="green"] :is(.fe-rich-view, .fe-tree-view, .fe-reminders, .fe-grid-modal, .fe-menu, .fe-selection, .fe-rich-block-menu, .fe-rich-table-toolbar, .fe-rich-table-popover, .fe-rich-date-popover, .fe-rich-code-lang-menu, .fe-rich-color-popover) {
+.theme-dark[data-jdoc-accent="green"] :is(.fe-rich-view, .fe-tree-view, .fe-reminders, .fe-grid-modal, .fe-menu, .fe-selection, .fe-rich-block-menu, .fe-rich-table-toolbar, .fe-rich-table-popover, .fe-rich-date-popover, .fe-rich-code-lang-menu, .fe-rich-color-popover, .fe-rich-callout-popover) {
   --interactive-accent: color-mix(in srgb, #146C5E 76%, #ffffff);
   --interactive-accent-hover: color-mix(in srgb, #146C5E 64%, #ffffff);
   --fe-accent-soft: color-mix(in srgb, #146C5E 28%, transparent);
   --fe-outline-active: #26c48c;
   --fe-outline-hover: #5cd9ac;
 }
-body[data-jdoc-accent="purple"] :is(.fe-rich-view, .fe-tree-view, .fe-reminders, .fe-grid-modal, .fe-menu, .fe-selection, .fe-rich-block-menu, .fe-rich-table-toolbar, .fe-rich-table-popover, .fe-rich-date-popover, .fe-rich-code-lang-menu, .fe-rich-color-popover) {
+body[data-jdoc-accent="purple"] :is(.fe-rich-view, .fe-tree-view, .fe-reminders, .fe-grid-modal, .fe-menu, .fe-selection, .fe-rich-block-menu, .fe-rich-table-toolbar, .fe-rich-table-popover, .fe-rich-date-popover, .fe-rich-code-lang-menu, .fe-rich-color-popover, .fe-rich-callout-popover) {
   --interactive-accent: #5B3CC4;
   --interactive-accent-hover: color-mix(in srgb, #5B3CC4 86%, #000000);
   --fe-accent-soft: #E5E0F6;
   --fe-outline-active: #7f56f5;
   --fe-outline-hover: #6438e0;
 }
-.theme-dark[data-jdoc-accent="purple"] :is(.fe-rich-view, .fe-tree-view, .fe-reminders, .fe-grid-modal, .fe-menu, .fe-selection, .fe-rich-block-menu, .fe-rich-table-toolbar, .fe-rich-table-popover, .fe-rich-date-popover, .fe-rich-code-lang-menu, .fe-rich-color-popover) {
+.theme-dark[data-jdoc-accent="purple"] :is(.fe-rich-view, .fe-tree-view, .fe-reminders, .fe-grid-modal, .fe-menu, .fe-selection, .fe-rich-block-menu, .fe-rich-table-toolbar, .fe-rich-table-popover, .fe-rich-date-popover, .fe-rich-code-lang-menu, .fe-rich-color-popover, .fe-rich-callout-popover) {
   --interactive-accent: color-mix(in srgb, #5B3CC4 76%, #ffffff);
   --interactive-accent-hover: color-mix(in srgb, #5B3CC4 64%, #ffffff);
   --fe-accent-soft: color-mix(in srgb, #5B3CC4 28%, transparent);
   --fe-outline-active: #9b78ff;
   --fe-outline-hover: #baa3ff;
 }
-body[data-jdoc-accent="gray"] :is(.fe-rich-view, .fe-tree-view, .fe-reminders, .fe-grid-modal, .fe-menu, .fe-selection, .fe-rich-block-menu, .fe-rich-table-toolbar, .fe-rich-table-popover, .fe-rich-date-popover, .fe-rich-code-lang-menu, .fe-rich-color-popover) {
+body[data-jdoc-accent="gray"] :is(.fe-rich-view, .fe-tree-view, .fe-reminders, .fe-grid-modal, .fe-menu, .fe-selection, .fe-rich-block-menu, .fe-rich-table-toolbar, .fe-rich-table-popover, .fe-rich-date-popover, .fe-rich-code-lang-menu, .fe-rich-color-popover, .fe-rich-callout-popover) {
   --interactive-accent: #4B5563;
   --interactive-accent-hover: color-mix(in srgb, #4B5563 86%, #000000);
   --fe-accent-soft: #E2E4E6;
   --fe-outline-active: #5c6675;
   --fe-outline-hover: #3d4552;
 }
-.theme-dark[data-jdoc-accent="gray"] :is(.fe-rich-view, .fe-tree-view, .fe-reminders, .fe-grid-modal, .fe-menu, .fe-selection, .fe-rich-block-menu, .fe-rich-table-toolbar, .fe-rich-table-popover, .fe-rich-date-popover, .fe-rich-code-lang-menu, .fe-rich-color-popover) {
+.theme-dark[data-jdoc-accent="gray"] :is(.fe-rich-view, .fe-tree-view, .fe-reminders, .fe-grid-modal, .fe-menu, .fe-selection, .fe-rich-block-menu, .fe-rich-table-toolbar, .fe-rich-table-popover, .fe-rich-date-popover, .fe-rich-code-lang-menu, .fe-rich-color-popover, .fe-rich-callout-popover) {
   --interactive-accent: color-mix(in srgb, #4B5563 76%, #ffffff);
   --interactive-accent-hover: color-mix(in srgb, #4B5563 64%, #ffffff);
   --fe-accent-soft: color-mix(in srgb, #4B5563 28%, transparent);
   --fe-outline-active: #9aa4b2;
   --fe-outline-hover: #c2cad6;
 }
+.fe-rich-search-bar { position: absolute; top: 12px; right: 20px; z-index: 40; display: flex; align-items: center; gap: 4px; padding: 6px 8px; border: 1px solid var(--background-modifier-border); border-radius: 10px; background: var(--background-primary); box-shadow: 0 8px 24px rgb(0 0 0 / .14); font-family: var(--font-interface); }
+.fe-rich-search-bar[hidden] { display: none; }
+.theme-dark .fe-rich-search-bar { box-shadow: 0 10px 28px rgb(0 0 0 / .42); }
+.fe-rich-view .fe-rich-search-bar input.fe-rich-search-input { width: 184px; height: 28px; min-height: 0; padding: 0 8px; border: 1px solid var(--background-modifier-border); border-radius: 6px; background: var(--background-secondary); color: var(--text-normal); font-size: 13px; box-shadow: none; }
+.fe-rich-view .fe-rich-search-bar input.fe-rich-search-input:focus { outline: none; border-color: var(--interactive-accent); background: var(--background-primary); }
+.fe-rich-search-count { min-width: 48px; padding: 0 4px; text-align: center; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--text-muted); user-select: none; }
+.fe-rich-search-count.is-empty { color: var(--text-error); }
+.fe-rich-view .fe-rich-search-bar button.fe-rich-search-btn { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; min-width: 26px; min-height: 0; padding: 0; border: 0; border-radius: 6px; background: transparent; box-shadow: none; color: var(--text-muted); font-size: 12px; font-weight: 600; cursor: pointer; }
+.fe-rich-view .fe-rich-search-bar button.fe-rich-search-btn svg { width: 15px; height: 15px; }
+.fe-rich-view .fe-rich-search-bar button.fe-rich-search-btn:hover:not(:disabled) { background: var(--background-modifier-hover); color: var(--text-normal); }
+.fe-rich-view .fe-rich-search-bar button.fe-rich-search-btn.is-active { background: var(--fe-accent-soft, var(--background-modifier-hover)); color: var(--interactive-accent); }
+.fe-rich-view .fe-rich-search-bar button.fe-rich-search-btn:disabled { opacity: .35; cursor: default; }
+.fe-rich-search-match { background: rgb(250 204 21 / .36); border-radius: 2px; }
+.theme-dark .fe-rich-search-match { background: rgb(234 179 8 / .28); }
+.fe-rich-search-match.is-active { background: rgb(249 115 22 / .48); outline: 1.5px solid rgb(234 88 12 / .85); }
+.theme-dark .fe-rich-search-match.is-active { background: rgb(251 146 60 / .42); outline: 1.5px solid rgb(251 146 60 / .9); }
+@media (max-width: 640px) { .fe-rich-search-bar { right: 10px; left: 10px; } .fe-rich-view .fe-rich-search-bar input.fe-rich-search-input { flex: 1; width: auto; min-width: 0; } }
+.fe-rich-math-inline { display: inline; vertical-align: baseline; max-width: 100%; padding: 0 3px; border-radius: 4px; cursor: pointer; transition: background-color .12s ease; }
+.fe-rich-math-inline:hover { background: var(--background-modifier-hover); }
+.fe-rich-math-inline.is-editing { display: inline-flex; align-items: center; vertical-align: baseline; padding: 0; background: transparent; }
+.fe-rich-math-block { margin: 12px 0; padding: 10px 14px; border-radius: 8px; text-align: center; overflow-x: auto; cursor: pointer; transition: background-color .12s ease; }
+.fe-rich-math-block:hover { background: var(--background-secondary); }
+.fe-rich-math-block.is-editing { padding: 8px; background: var(--background-secondary); }
+.fe-rich-math-inline .fe-rich-math-render mjx-container { margin: 0; }
+.fe-rich-math-render.is-error { font-family: var(--font-monospace); font-size: .9em; color: var(--text-error); }
+.fe-rich-view input.fe-rich-math-editor.is-inline { height: 26px; min-height: 0; padding: 0 6px; border: 1px solid var(--interactive-accent); border-radius: 5px; background: var(--background-primary); color: var(--text-normal); font-family: var(--font-monospace); font-size: .9em; box-shadow: none; }
+.fe-rich-view textarea.fe-rich-math-editor.is-block { display: block; width: 100%; padding: 8px 10px; border: 1px solid var(--interactive-accent); border-radius: 6px; background: var(--background-primary); color: var(--text-normal); font-family: var(--font-monospace); font-size: .92em; line-height: 1.5; resize: vertical; box-shadow: none; }
+.fe-rich-view .fe-rich-math-editor:focus { outline: none; }

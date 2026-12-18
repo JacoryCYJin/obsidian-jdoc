@@ -14,6 +14,8 @@ const { Callout } = require('./callouts');
 const { Columns, Column } = require('./columns');
 const { FeCodeBlock } = require('./code-block');
 const { HeadingFold } = require('./heading-fold');
+const { MathInline, MathBlock } = require('./math');
+const { SearchHighlight } = require('./search');
 const { imageExtension, inlineImageExtension, PreservedBlock } = require('./media');
 const { sourceMedia, colorPattern } = require('./source-media');
 const { boardExtension } = require('../board/extension');
@@ -33,10 +35,10 @@ function dataAttribute(name, parse = value => value) {
 const SourceAttributes = Extension.create({
   name: 'feSourceAttributes',
   addGlobalAttributes() { return [
-    { types: ['paragraph', 'heading', 'blockquote', 'callout', 'columns', 'column', 'bulletList', 'orderedList', 'taskList', 'taskItem', 'listItem', 'horizontalRule', 'codeBlock', 'image', 'board', 'table', 'tableRow', 'tableCell', 'tableHeader', 'preservedBlock', 'footnoteDefinition'], attributes: {
+    { types: ['paragraph', 'heading', 'blockquote', 'callout', 'columns', 'column', 'bulletList', 'orderedList', 'taskList', 'taskItem', 'listItem', 'horizontalRule', 'codeBlock', 'image', 'board', 'mathBlock', 'table', 'tableRow', 'tableCell', 'tableHeader', 'preservedBlock', 'footnoteDefinition'], attributes: {
       sourceId: { default: null, parseHTML: el => el.getAttribute('data-fe-source-id'), renderHTML: () => ({}) },
     } },
-    { types: ['textStyle', 'bold', 'italic', 'strike', 'code', 'link', 'highlight', 'underline', 'hardBreak', 'image'], attributes: {
+    { types: ['textStyle', 'bold', 'italic', 'strike', 'code', 'link', 'highlight', 'underline', 'hardBreak', 'image', 'mathInline'], attributes: {
       sourceInlineId: dataAttribute('data-fe-inline-id'),
     } },
     { types: ['hardBreak'], attributes: {
@@ -90,7 +92,7 @@ const FootnoteDefinition = Node.create({
 const SourceInline = Mark.create({
   name: 'sourceInline', excludes: '',
   addAttributes() { return { sourceInlineId: { default: null, parseHTML: el => el.getAttribute('data-fe-inline-id'), renderHTML: () => ({}) } }; },
-  parseHTML() { return [{ tag: 'span[data-fe-inline-id]' }]; },
+  parseHTML() { return [{ tag: 'span[data-fe-inline-id]:not([data-fe-math-inline])' }]; },
   renderHTML() { return ['span', {}, 0]; },
 });
 const MixedBulletList = BulletList.extend({ content: '(listItem|taskItem)+' });
@@ -127,7 +129,7 @@ function editorExtensions(app, sourcePath) {
     TextAlign.configure({ types: ['heading', 'paragraph'] }),
     TableKit.configure({ table: { resizable: true, lastColumnResizable: true, cellMinWidth: 48 } }),
     TaskList, TaskItem.configure({ nested: true }),
-    Callout, Columns, Column, HeadingFold.configure({ app, sourcePath }), BlockHoverHighlight, imageExtension(app, sourcePath), inlineImageExtension(app, sourcePath), sourceMedia(app, sourcePath), PreservedBlock,
+    Callout, Columns, Column, HeadingFold.configure({ app, sourcePath }), MathInline, MathBlock, SearchHighlight, BlockHoverHighlight, imageExtension(app, sourcePath), inlineImageExtension(app, sourcePath), sourceMedia(app, sourcePath), PreservedBlock,
     boardExtension(app, sourcePath), FootnoteRef, FootnoteDefinition, SourceAttributes, SourceInline,
   ];
 }
