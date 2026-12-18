@@ -2,13 +2,14 @@ const { Editor } = require('@tiptap/core');
 const { CellSelection } = require('@tiptap/pm/tables');
 const { DOMParser: PMDOMParser, Slice } = require('@tiptap/pm/model');
 const { NodeSelection, TextSelection } = require('@tiptap/pm/state');
-const { Menu, Notice, setIcon, parseLinktext } = require('obsidian');
+const { Menu, Notice, Scope, setIcon, parseLinktext } = require('obsidian');
 const { editorExtensions } = require('./schema');
 const { DocumentCodec, fingerprint } = require('./codec');
 const { buildToolbar, control, TextPrompt, showFormatMenu, openTextColorPopover, closeTextColorPopovers, alignmentMenu } = require('./toolbar');
 const { BlockControls } = require('./block-controls');
 const { TableInteractions, CELL_BG_COLORS, getTableHeaderState, distributeColumnWidths, setSelectedCellsAttr, getActiveCellAttrs } = require('./table-interaction');
 const { DocumentOutline } = require('./outline');
+const { DocumentSearch, isFindShortcut, isFindNextShortcut } = require('./search');
 const { FOLD_KEY } = require('./heading-fold');
 const { openDatePicker } = require('./date-picker');
 const { closeImagePreview } = require('./media');
@@ -109,6 +110,7 @@ class VisualSurface {
       onTransaction: ({ transaction }) => {
         if (transaction.docChanged || transaction.selectionSet) this.blockControls?.hide();
         if (transaction.getMeta(FOLD_KEY)) this.outline?.scheduleRefresh();
+        if (transaction.docChanged && this.search?.isOpen()) this.search.syncUI();
         if (transaction.storedMarksSet || (transaction.docChanged && !transaction.selectionSet)) this.updateTools();
       },
     });
@@ -117,6 +119,7 @@ class VisualSurface {
     this.blockControls = new BlockControls(this);
     this.tableInteractions = new TableInteractions(this);
     this.outline = new DocumentOutline(this);
+    this.search = new DocumentSearch(this);
     this.scrollFrame = 0;
     this.scrollListener = () => {
       this.blockControls.hide();
@@ -131,9 +134,12 @@ class VisualSurface {
       });
     };
     this.scroller.addEventListener('scroll', this.scrollListener, { passive: true });
-    this.resizeObserver = new ResizeObserver(() => { this.updateFloating(); this.updateSlashPosition(); this.blockControls.hide(); this.outline?.updateLayout(); }); this.resizeObserver.observe(this.root);
+    this.resizeObserver = new ResizeObserver(() => { this.updateFloating(); this.updateSlashPosition(); this.blockControls.hide(); this.outline?.updateLayout(); this.search?.updatePosition(); }); this.resizeObserver.observe(this.root);
     this.shortcutListener = event => this.handleFormatShortcut(event);
     this.root.addEventListener('keydown', this.shortcutListener, true);
+    this.documentShortcutListener = event => this.handleSearchShortcut(event);
+    this.root.ownerDocument.addEventListener('keydown', this.documentShortcutListener, true);
+    this.setupSearchScope();
     if (this.codec.unsupported.length) this.setStatus('部分内容已原样保留');
   }
 
@@ -437,6 +443,147 @@ class VisualSurface {
   }
 
   /**
+   * 为当前可视化视图注册 Obsidian Keymap Scope，优先于 Obsidian 全局 Mod+F 热键捕获文档内查找快捷键。
+   */
+  setupSearchScope() {
+    this.searchScope = null;
+    this.searchScopeActive = false;
+    this.searchFocusInListener = null;
+    this.searchFocusOutListener = null;
+    this.searchActiveLeafRef = null;
+    if (typeof Scope !== 'function' || !this.app?.scope || !this.app?.keymap) return;
+
+    const scope = new Scope(this.app.scope);
+    scope.register(['Mod'], 'f', event => {
+      if (!this.canHandleSearchScopeEvent(event)) return;
+      this.search.open();
+      return false;
+    });
+    scope.register(['Mod'], 'g', event => {
+      if (!this.search?.isOpen() || !this.canHandleSearchScopeEvent(event)) return;
+      this.search.step(1);
+      return false;
+    });
+    scope.register(['Mod', 'Shift'], 'g', event => {
+      if (!this.search?.isOpen() || !this.canHandleSearchScopeEvent(event)) return;
+      this.search.step(-1);
+      return false;
+    });
+    scope.register([], 'F3', event => {
+      if (!this.search?.isOpen() || !this.canHandleSearchScopeEvent(event)) return;
+      this.search.step(1);
+      return false;
+    });
+    scope.register(['Shift'], 'F3', event => {
+      if (!this.search?.isOpen() || !this.canHandleSearchScopeEvent(event)) return;
+      this.search.step(-1);
+      return false;
+    });
+    this.searchScope = scope;
+
+    const doc = this.root.ownerDocument;
+    this.searchFocusInListener = event => {
+      const target = event.target?.nodeType === 1 ? event.target : event.target?.parentElement;
+      if (target?.closest?.('.fe-rich-board')) {
+        this.releaseSearchScope();
+        return;
+      }
+      this.activateSearchScope();
+    };
+    this.searchFocusOutListener = () => {
+      queueMicrotask(() => {
+        if (!this.editor || this.editor.isDestroyed) {
+          this.releaseSearchScope();
+          return;
+        }
+        const active = doc?.activeElement;
+        if (active?.closest?.('.fe-rich-board, .modal-container, .prompt')) {
+          this.releaseSearchScope();
+          return;
+        }
+        if (active && active !== doc.body && !this.root.contains(active)) {
+          this.releaseSearchScope();
+        }
+      });
+    };
+    this.root.addEventListener('focusin', this.searchFocusInListener);
+    this.root.addEventListener('focusout', this.searchFocusOutListener);
+
+    if (typeof this.app.workspace?.on === 'function') {
+      this.searchActiveLeafRef = this.app.workspace.on('active-leaf-change', leaf => {
+        if (leaf && this.view?.leaf && leaf === this.view.leaf) this.activateSearchScope();
+        else this.releaseSearchScope();
+      });
+    }
+    if (this.view?.leaf && this.app.workspace?.activeLeaf === this.view.leaf) {
+      this.activateSearchScope();
+    }
+  }
+
+  canHandleSearchScopeEvent(event) {
+    if (!this.search || !this.editor || this.editor.isDestroyed) return false;
+    const doc = this.root.ownerDocument;
+    const target = event?.target?.nodeType === 1 ? event.target : (event?.target?.parentElement || doc?.activeElement);
+    if (target?.closest?.('.fe-rich-board, .modal-container, .prompt')) return false;
+    const inThisRoot = Boolean(target && this.root.contains(target));
+    if (target?.closest?.('.workspace-leaf') && !inThisRoot) return false;
+    if (!inThisRoot && target?.closest?.('input, textarea, [contenteditable="true"]')) return false;
+    return inThisRoot || Boolean(this.view?.leaf && this.app?.workspace?.activeLeaf === this.view.leaf);
+  }
+
+  activateSearchScope() {
+    if (!this.searchScope || this.searchScopeActive || !this.app?.keymap) return;
+    const active = this.root.ownerDocument?.activeElement;
+    if (active?.closest?.('.fe-rich-board, .modal-container, .prompt')) return;
+    this.app.keymap.pushScope(this.searchScope);
+    this.searchScopeActive = true;
+  }
+
+  releaseSearchScope() {
+    if (!this.searchScope || !this.searchScopeActive || !this.app?.keymap) return;
+    this.app.keymap.popScope(this.searchScope);
+    this.searchScopeActive = false;
+  }
+
+  /**
+   * 拦截并执行文档内查找快捷键（macOS Cmd+F、Windows/Linux Ctrl+F、F3/Shift+F3 及 Esc）。
+   */
+  handleSearchShortcut(event) {
+    if (!event || !this.search || !this.editor || this.editor.isDestroyed) return false;
+    const target = event.target?.nodeType === 1 ? event.target : event.target?.parentElement;
+    if (target?.closest?.('.fe-rich-board, .modal-container, .prompt')) return false;
+    const inThisRoot = Boolean(target && this.root.contains(target));
+    const doc = this.root.ownerDocument;
+    const activeInThisRoot = Boolean(doc?.activeElement && this.root.contains(doc.activeElement));
+    if (target?.closest?.('.workspace-leaf') && !inThisRoot) return false;
+    const isActiveLeaf = Boolean(this.view?.leaf && this.app?.workspace?.activeLeaf === this.view.leaf);
+    if (!inThisRoot && !activeInThisRoot && !isActiveLeaf) return false;
+    if (!inThisRoot && target?.closest?.('input, textarea, [contenteditable="true"]')) return false;
+
+    if (isFindShortcut(event)) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.search.open();
+      return true;
+    }
+    if (!this.search.isOpen()) return false;
+    const next = isFindNextShortcut(event);
+    if (next) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.search.step(next.direction);
+      return true;
+    }
+    if (event.key === 'Escape' && !event.isComposing && event.keyCode !== 229 && (inThisRoot || activeInThisRoot)) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.search.close({ focusEditor: true });
+      return true;
+    }
+    return false;
+  }
+
+  /**
    * 拦截并执行飞书风格正文排版快捷键。
    * 仅在编辑器聚焦且未处于输入法组合态时生效，匹配后阻止事件继续冒泡到 Obsidian 全局快捷键。
    */
@@ -495,6 +642,12 @@ class VisualSurface {
     closeTextColorPopovers();
     if (this.scrollFrame) { window.cancelAnimationFrame(this.scrollFrame); this.scrollFrame = 0; }
     this.root.removeEventListener('keydown', this.shortcutListener, true);
+    this.root.ownerDocument.removeEventListener('keydown', this.documentShortcutListener, true);
+    if (this.searchFocusInListener) this.root.removeEventListener('focusin', this.searchFocusInListener);
+    if (this.searchFocusOutListener) this.root.removeEventListener('focusout', this.searchFocusOutListener);
+    if (this.searchActiveLeafRef) this.app?.workspace?.offref?.(this.searchActiveLeafRef);
+    this.releaseSearchScope();
+    this.search?.destroy();
     this.outline?.destroy();
     this.tableInteractions.destroy();
     this.blockControls.destroy();

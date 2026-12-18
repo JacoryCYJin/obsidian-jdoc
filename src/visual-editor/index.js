@@ -30,6 +30,16 @@ function registerVisualEditor(plugin) {
   };
   plugin.openVisualEditor = (file, leaf = app.workspace.getMostRecentLeaf()) => open(leaf, file);
   plugin.addCommand({ id: 'visual-editor', name: t('可视化编辑当前笔记', 'Edit current note visually'), callback: () => plugin.openVisualEditor(app.workspace.getActiveFile()) });
+  plugin.addCommand({
+    id: 'find-in-document',
+    name: t('查找文档内容', 'Find in document'),
+    checkCallback: checking => {
+      const view = app.workspace.getActiveViewOfType(VisualEditorView);
+      if (!view?.surface?.search) return false;
+      if (!checking) view.surface.search.open();
+      return true;
+    },
+  });
   plugin.registerEvent(app.workspace.on('file-menu', (menu, file, source, leaf) => {
     if (file?.extension !== 'md') return;
     const view = leaf?.view || app.workspace.getMostRecentLeaf()?.view;

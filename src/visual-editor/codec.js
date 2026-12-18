@@ -125,6 +125,12 @@ const markdown = new Marked({ gfm: true, breaks: false, extensions: [
     const match = source.match(/^!\[\[([^\]\n|]+\.excalidraw)(?:\|[^\]\n]*)?\]\][ \t]*(?:\n|$)/);
     if (match) return { type: 'feBoard', raw: match[0], path: match[1] };
   } },
+  { name: 'feMathBlock', level: 'block', start: blockStart(/\n[ \t]*\$\$/), tokenizer(source) {
+    const multi = source.match(/^[ \t]*\$\$[ \t]*\r?\n([\s\S]+?)\r?\n[ \t]*\$\$[ \t]*(?:\r?\n|$)/);
+    if (multi && multi[1].trim()) return { type: 'feMathBlock', raw: multi[0], latex: multi[1].trim() };
+    const single = source.match(/^[ \t]*\$\$([^\n]+?)\$\$[ \t]*(?:\r?\n|$)/);
+    if (single && single[1].trim() && !single[1].includes('$$')) return { type: 'feMathBlock', raw: single[0], latex: single[1].trim() };
+  } },
   { name: 'feFootnoteDefinition', level: 'block', start: blockStart(/\n\[\^/), tokenizer: footnoteDefinitionToken },
   { name: 'feColumns', level: 'block', start: blockStart(/\n%%\s*col-start\b/), tokenizer: columnToken },
   { name: 'feCallout', level: 'block', start: blockStart(/\n>\s*\[!/), tokenizer: calloutToken },
@@ -144,6 +150,20 @@ const markdown = new Marked({ gfm: true, breaks: false, extensions: [
     const inner = source.slice(2, close);
     if (!inner || !inner.trim()) return;
     return { type: 'strong', raw: source.slice(0, close + 2), text: inner, tokens: this.lexer.inlineTokens(inner) };
+  } },
+  { name: 'feMathInline', level: 'inline', start: source => source.indexOf('$'), tokenizer(source) {
+    if (!source.startsWith('$') || source.startsWith('$$')) return;
+    if (source.length < 3 || /^[\s$]/.test(source[1])) return;
+    for (let i = 1; i < source.length; i++) {
+      const ch = source[i];
+      if (ch === '\\') { i++; continue; }
+      if (ch === '\n' || ch === '\r') return;
+      if (ch === '$') {
+        if (i === 1 || /\s/.test(source[i - 1])) return;
+        if (source[i + 1] === '$' || /^\d/.test(source[i + 1] || '')) return;
+        return { type: 'feMathInline', raw: source.slice(0, i + 1), latex: source.slice(1, i) };
+      }
+    }
   } },
   { name: 'feWiki', level: 'inline', start: source => source.indexOf('[['), tokenizer(source) {
     const match = source.match(/^(!?)\[\[([^\]\n]+)\]\]/);
@@ -308,6 +328,7 @@ class DocumentCodec {
         case 'image': output.push(`<img src="${escapeHTML(token.href || '')}" data-fe-src="${escapeHTML(token.href || '')}" alt="${escapeHTML(token.text || '')}"${token.title ? ` title="${escapeHTML(token.title)}"` : ''}${attr}>`); break;
         case 'feFootnoteRef': output.push(`<sup data-fe-footnote-ref="${escapeHTML(token.id)}"${attr}>[^${escapeHTML(token.id)}]</sup>`); break;
         case 'feHighlight': output.push(`<mark${attr}>${this.inline(token.tokens, inHtml)}</mark>`); break;
+        case 'feMathInline': output.push(`<span data-fe-math-inline="true" data-latex="${escapeHTML(token.latex || '')}"${attr}></span>`); break;
         case 'feWiki': {
           const [target, label] = token.target.replace(/\\\|/g, '|').split('|');
           if (token.image) output.push(`<img data-fe-src="${escapeHTML(target)}" src="${escapeHTML(target)}" alt="${escapeHTML(label && !/^\d/.test(label) ? label : '')}"${/^\d+$/.test(label || '') ? ` width="${label}"` : ''}${attr}>`);
@@ -369,6 +390,7 @@ class DocumentCodec {
     const wrap = (tag, content, attributes = '') => `<${tag}${attr}${attributes}>${content}</${tag}>`;
     switch (token.type) {
       case 'feBoard': return wrap('section', '', ` data-fe-board="${escapeHTML(token.path)}"`);
+      case 'feMathBlock': return wrap('div', '', ` data-fe-math-block="true" data-latex="${escapeHTML(token.latex || '')}"`);
       case 'feFootnoteDefinition': return wrap('section', this.blocks(token.body) || '<p></p>', ` data-fe-footnote-definition="${escapeHTML(token.id)}"`);
       case 'feColumns': return wrap('section', token.columns.map(column => `<section data-fe-column data-width="${column.width}">${this.blocks(column.lines.join('\n')) || '<p></p>'}</section>`).join(''), ' data-fe-columns');
       case 'feCallout': {
@@ -528,6 +550,7 @@ class DocumentCodec {
     const children = () => joinBlocks((node.content || []).map(child => this.render(child, true)));
     switch (node.type) {
       case 'board': return `![[${attrs.src}]]`;
+      case 'mathBlock': return `$$\n${attrs.latex || ''}\n$$`;
       case 'paragraph': {
         let value = this.renderInline(node.content || []);
         if (!value) return '<p><br></p>';
@@ -604,6 +627,7 @@ class DocumentCodec {
       const node = nodes[index++];
       if (node.type === 'hardBreak') { output.push(node.attrs?.soft ? '\n' : '  \n'); continue; }
       if (node.type === 'image' || node.type === 'inlineImage') { output.push(this.render(node)); continue; }
+      if (node.type === 'mathInline') { output.push(`$${node.attrs?.latex || ''}$`); continue; }
       if (node.type === 'footnoteRef') { output.push(`[^${node.attrs?.noteId || ''}]`); continue; }
       if (node.type !== 'text') continue;
       let text = escapeText(node.text || '');

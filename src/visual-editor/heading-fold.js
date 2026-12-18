@@ -133,6 +133,48 @@ function buildState(doc, foldedSet) {
   return { foldedSet, decorations: DecorationSet.create(doc, decorations), hiddenRanges };
 }
 
+function unfoldContainingPos(doc, foldedSet, targetPos) {
+  if (!foldedSet?.size || !Number.isFinite(targetPos)) return foldedSet;
+  const toRemove = [];
+  const walk = (container, containerStart, scopeId) => {
+    const counts = new Map();
+    const foldedStack = [];
+    container.forEach((child, offset) => {
+      const pos = containerStart + offset;
+      const end = pos + child.nodeSize;
+      if (child.type.name === 'heading') {
+        const level = child.attrs.level || 1;
+        while (foldedStack.length && foldedStack[foldedStack.length - 1].level >= level) foldedStack.pop();
+        if (foldedStack.length > 0 && targetPos >= pos && targetPos < end) {
+          for (const item of foldedStack) toRemove.push(item.key);
+        }
+        const sig = `${scopeId}:${level}:${child.textContent.trim()}`;
+        const index = (counts.get(sig) || 0) + 1;
+        counts.set(sig, index);
+        const key = `${sig}#${index}`;
+        if (foldedSet.has(key)) foldedStack.push({ key, level });
+        return;
+      }
+      if (foldedStack.length > 0) {
+        if (targetPos >= pos && targetPos < end) {
+          for (const item of foldedStack) toRemove.push(item.key);
+        }
+        return;
+      }
+      if (child.type.name === 'columns') {
+        child.forEach((col, colOffset, colIdx) => {
+          walk(col, pos + 1 + colOffset + 1, `${scopeId}/c${colIdx}`);
+        });
+      }
+    });
+  };
+  walk(doc, 0, 'root');
+  if (!toRemove.length) return foldedSet;
+  const nextSet = new Set(foldedSet);
+  for (const key of toRemove) nextSet.delete(key);
+  return nextSet;
+}
+
 const HeadingFold = Extension.create({
   name: 'feHeadingFold',
   addOptions() {
@@ -154,6 +196,14 @@ const HeadingFold = Extension.create({
               else nextSet.add(meta.toggleKey);
               saveFolded(app, sourcePath, nextSet);
               return buildState(tr.doc, nextSet);
+            }
+            if (Number.isFinite(meta?.unfoldPos)) {
+              const nextSet = unfoldContainingPos(tr.doc, prev.foldedSet, meta.unfoldPos);
+              if (nextSet !== prev.foldedSet) {
+                saveFolded(app, sourcePath, nextSet);
+                return buildState(tr.doc, nextSet);
+              }
+              return prev;
             }
             if (tr.docChanged) return buildState(tr.doc, prev.foldedSet);
             return {
