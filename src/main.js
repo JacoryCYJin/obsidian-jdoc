@@ -53,6 +53,13 @@ function applyJDocAccent(color) {
   else delete document.body.dataset.jdocAccent;
 }
 
+/** Apply JDoc image/table caption layout and auto-numbering flags to document.body. */
+function applyJDocCaptionPrefs(data) {
+  if (typeof document === "undefined" || !document.body) return;
+  document.body.dataset.jdocTableCaptionPos = data?.tableCaptionPosition === "bottom" ? "bottom" : "top";
+  document.body.dataset.jdocCaptionNumbering = data?.captionNumbering ? "true" : "false";
+}
+
 class JDoc extends Plugin {
   async onload() {
     const stored = (await this.loadData()) || {};
@@ -66,9 +73,12 @@ class JDoc extends Plugin {
       treeWatches: [],
       treeWatchSeen: {},
       accentColor: "obsidian",
+      tableCaptionPosition: "top",
+      captionNumbering: false,
       ...stored,
     };
     applyJDocAccent(this.data.accentColor);
+    applyJDocCaptionPrefs(this.data);
     this.tableRecords = new Map();
     this.tableResizeObserver = new ResizeObserver(() => this.queuePosition());
     this.windows = new Map();
@@ -113,6 +123,8 @@ class JDoc extends Plugin {
     this.unloading = true;
     if (typeof document !== "undefined" && document.body) {
       delete document.body.dataset.jdocAccent;
+      delete document.body.dataset.jdocTableCaptionPos;
+      delete document.body.dataset.jdocCaptionNumbering;
     }
     window.clearTimeout(this.scanTimer);
     if (this.positionFrame) window.cancelAnimationFrame(this.positionFrame);
@@ -601,6 +613,31 @@ class JDocSettings extends require("obsidian").PluginSettingTab {
       .addToggle(toggle => toggle.setValue(this.plugin.data.defaultOutlinePinned !== false)
         .onChange(async value => {
           this.plugin.data.defaultOutlinePinned = value;
+          await this.plugin.saveData(this.plugin.data);
+        }));
+    new Setting(element)
+      .setName(t("表格题注位置", "Table caption position"))
+      .setDesc(t("设置可视化文档中表格题注显示在表格上方还是下方。", "Choose whether table captions appear above or below tables in visual view."))
+      .addDropdown(dropdown => {
+        dropdown.addOption("top", t("表格上方", "Above table"));
+        dropdown.addOption("bottom", t("表格下方", "Below table"));
+        const current = this.plugin.data.tableCaptionPosition === "bottom" ? "bottom" : "top";
+        dropdown.setValue(current).onChange(async value => {
+          this.plugin.data.tableCaptionPosition = value === "bottom" ? "bottom" : "top";
+          applyJDocCaptionPrefs(this.plugin.data);
+          await this.plugin.saveData(this.plugin.data);
+          for (const leaf of this.app.workspace.getLeavesOfType("jdoc-visual-editor")) {
+            leaf.view?.surface?.tableInteractions?.syncControls?.();
+          }
+        });
+      });
+    new Setting(element)
+      .setName(t("题注自动编号", "Auto-number captions"))
+      .setDesc(t("开启后，可视化文档自动按顺序为有题注的图片和表格显示“图 N：/ 表 N：”前缀（不改动源码）。", "Display automatic “Figure N / Table N” prefixes for captioned items in visual view without altering Markdown."))
+      .addToggle(toggle => toggle.setValue(!!this.plugin.data.captionNumbering)
+        .onChange(async value => {
+          this.plugin.data.captionNumbering = !!value;
+          applyJDocCaptionPrefs(this.plugin.data);
           await this.plugin.saveData(this.plugin.data);
         }));
     new Setting(element)

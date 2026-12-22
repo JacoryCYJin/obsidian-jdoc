@@ -133,6 +133,7 @@ class TableInteractions {
     this.root = surface.root;
     this.rowDrag = null;
     this.popover = null;
+    this.editingTableCaptions = new WeakSet();
     this.toolbar = document.body.createDiv({ cls: 'fe-rich-table-toolbar', attr: { role: 'toolbar', 'aria-label': '表格操作' } });
     this.toolbar.hidden = true;
     this.onPointerDown = this.pointerDown.bind(this);
@@ -153,7 +154,11 @@ class TableInteractions {
     this.observer = new MutationObserver(records => {
       const relevant = records.some(record => {
         const targetEl = record.target.nodeType === 1 ? record.target : record.target.parentElement;
-        if (targetEl?.closest('.fe-rich-table-gutter,.fe-rich-table-column-gutter')) return false;
+        if (targetEl?.closest('.fe-rich-table-gutter,.fe-rich-table-column-gutter,.fe-rich-table-caption')) return false;
+        const ownNodesOnly = [...record.addedNodes, ...record.removedNodes].every(node =>
+          node.nodeType === 1 && node.matches?.('.fe-rich-table-gutter,.fe-rich-table-column-gutter,.fe-rich-table-caption')
+        );
+        if (targetEl?.matches?.('.tableWrapper') && (record.addedNodes.length || record.removedNodes.length) && ownNodesOnly) return false;
         if (targetEl?.closest('.tableWrapper')) return true;
         for (const nodes of [record.addedNodes, record.removedNodes]) {
           for (const node of nodes) {
@@ -312,11 +317,48 @@ class TableInteractions {
       cls: `fe-rich-tool clickable-icon${active ? ' is-active' : ''}${danger ? ' is-danger' : ''}`,
       attr: { type: 'button', 'aria-label': label, title: label },
     });
-    if (iconName) setIcon(btn, iconName);
+    if (iconName) {
+      setIcon(btn, iconName);
+      if (!btn.querySelector('svg') && iconName === 'captions') {
+        setIcon(btn, 'subtitles');
+        if (!btn.querySelector('svg')) setIcon(btn, 'text');
+      }
+    }
     if (text) btn.createSpan({ text });
     btn.addEventListener('mousedown', event => { event.preventDefault(); event.stopPropagation(); });
     btn.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); run(event, btn); });
     return btn;
+  }
+  focusTableCaption(tablePos) {
+    if (tablePos == null) return;
+    let targetWrapper = null;
+    const dom = this.editor.view.nodeDOM(tablePos);
+    if (dom?.matches?.('.tableWrapper')) targetWrapper = dom;
+    else if (dom?.closest) targetWrapper = dom.closest('.tableWrapper');
+    if (!targetWrapper) {
+      for (const wrapper of this.root.querySelectorAll('.tableWrapper')) {
+        const firstCell = wrapper.querySelector(':scope > table td, :scope > table th');
+        if (firstCell && this.info(firstCell)?.tablePosition === tablePos) {
+          targetWrapper = wrapper;
+          break;
+        }
+      }
+    }
+    if (!targetWrapper) return;
+    this.openTableCaption(targetWrapper);
+  }
+  openTableCaption(wrapper) {
+    this.editingTableCaptions.add(wrapper);
+    this.updateGutters();
+    const captionEl = wrapper.querySelector(':scope > .fe-rich-table-caption');
+    const input = captionEl?.querySelector('.fe-rich-table-caption-input');
+    if (!captionEl || !input) return;
+    captionEl.hidden = false;
+    captionEl.classList.add('is-editing');
+    requestAnimationFrame(() => {
+      input.focus();
+      input.select();
+    });
   }
   openAlignPopover(anchor) {
     const wasSame = this.popover?.dataset.kind === 'align';
@@ -433,6 +475,7 @@ class TableInteractions {
     }
     this.toolbarButton(this.toolbar, '单元格背景颜色', 'paint-bucket', (_, btn) => this.openColorPopover(btn), { active: !!getActiveCellAttrs(this.editor).sourceFill });
     this.toolbarButton(this.toolbar, '对齐方式', 'align-left', (_, btn) => this.openAlignPopover(btn));
+    this.toolbarButton(this.toolbar, '题注', 'captions', () => this.focusTableCaption(selection.$anchorCell.before(-1)), { active: !!table.attrs?.sourceCaption });
 
     this.toolbar.createDiv({ cls: 'fe-rich-table-toolbar-sep' });
     for (const [label, iconName, cmd, markType] of [
@@ -546,6 +589,76 @@ class TableInteractions {
       const table = wrapper.querySelector(':scope > table');
       if (!table) continue;
       this.observeElement(table);
+      const firstCell = table.querySelector('td, th');
+      const tableInfo = firstCell ? this.info(firstCell) : null;
+      const captionValue = (tableInfo?.table?.attrs?.sourceCaption || '').trim();
+      let captionEl = wrapper.querySelector(':scope > .fe-rich-table-caption');
+      if (!captionEl) {
+        captionEl = document.createElement('div');
+        captionEl.className = 'fe-rich-table-caption';
+        captionEl.contentEditable = 'false';
+        const prefix = document.createElement('span');
+        prefix.className = 'fe-rich-caption-prefix';
+        prefix.setAttribute('aria-hidden', 'true');
+        const textSpan = document.createElement('span');
+        textSpan.className = 'fe-rich-caption-text';
+        textSpan.title = '点击编辑表格题注';
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.className = 'fe-rich-table-caption-input';
+        input.placeholder = '输入表格题注...';
+        input.setAttribute('aria-label', '表格题注');
+        captionEl.append(prefix, textSpan, input);
+        wrapper.insertBefore(captionEl, wrapper.firstChild);
+        const stop = event => event.stopPropagation();
+        captionEl.addEventListener('pointerdown', stop);
+        captionEl.addEventListener('mousedown', stop);
+        textSpan.addEventListener('click', event => {
+          event.preventDefault();
+          event.stopPropagation();
+          this.openTableCaption(wrapper);
+        });
+        input.addEventListener('click', stop);
+        input.addEventListener('keydown', event => {
+          if (event.key === 'Enter') {
+            event.preventDefault();
+            input.blur();
+          } else if (event.key === 'Escape') {
+            event.preventDefault();
+            const fc = wrapper.querySelector(':scope > table td, :scope > table th');
+            const inf = fc ? this.info(fc) : null;
+            input.value = (inf?.table?.attrs?.sourceCaption || '').trim();
+            this.editingTableCaptions.delete(wrapper);
+            input.blur();
+          }
+        });
+        input.addEventListener('blur', () => {
+          this.editingTableCaptions.delete(wrapper);
+          const fc = wrapper.querySelector(':scope > table td, :scope > table th');
+          const inf = fc ? this.info(fc) : null;
+          const next = input.value.trim() || null;
+          if (inf && next !== (inf.table.attrs?.sourceCaption || null)) {
+            this.editor.view.dispatch(this.editor.state.tr.setNodeMarkup(inf.tablePosition, null, { ...inf.table.attrs, sourceCaption: next }));
+            this.updateGutters();
+            return;
+          }
+          const finalCap = inf ? (next || '') : '';
+          wrapper.classList.toggle('has-caption', !!finalCap);
+          textSpan.textContent = finalCap;
+          captionEl.classList.remove('is-editing');
+          captionEl.hidden = !finalCap;
+          this.syncControls();
+        });
+      }
+      const captionInput = captionEl.querySelector('.fe-rich-table-caption-input');
+      const captionText = captionEl.querySelector('.fe-rich-caption-text');
+      const isEditing = this.editingTableCaptions.has(wrapper) || document.activeElement === captionInput;
+      const hasCap = !!captionValue;
+      wrapper.classList.toggle('has-caption', hasCap);
+      captionEl.classList.toggle('is-editing', isEditing);
+      captionEl.hidden = !hasCap && !isEditing;
+      if (captionText && captionText.textContent !== captionValue) captionText.textContent = captionValue;
+      if (captionInput && document.activeElement !== captionInput && captionInput.value !== captionValue) captionInput.value = captionValue;
       let columnGutter = wrapper.querySelector(':scope > .fe-rich-table-column-gutter');
       if (!columnGutter) {
         columnGutter = document.createElement('div');
@@ -593,6 +706,7 @@ class TableInteractions {
       if (!table) continue;
       const gutter = wrapper.querySelector(':scope > .fe-rich-table-gutter');
       const bar = wrapper.querySelector(':scope > .fe-rich-table-column-gutter');
+      const caption = wrapper.querySelector(':scope > .fe-rich-table-caption');
       if (!gutter || !bar) continue;
       const tableRect = table.getBoundingClientRect();
       const gutterRect = gutter.getBoundingClientRect();
@@ -605,11 +719,12 @@ class TableInteractions {
       const colRects = bar.children.length === columns.length
         ? [...columns].map(column => column.getBoundingClientRect())
         : null;
-      plans.push({ gutter, bar, tableRect, gutterRect, barRect, handles, rowRects, colRects });
+      plans.push({ gutter, bar, caption, tableRect, gutterRect, barRect, handles, rowRects, colRects });
     }
     for (const plan of plans) {
-      const { gutter, bar, tableRect, gutterRect, barRect, handles, rowRects, colRects } = plan;
+      const { gutter, bar, caption, tableRect, gutterRect, barRect, handles, rowRects, colRects } = plan;
       gutter.style.height = `${tableRect.height}px`;
+      if (caption && tableRect.width > 0) caption.style.width = `${tableRect.width}px`;
       if (rowRects) {
         for (let index = 0; index < rowRects.length; index++) {
           const rect = rowRects[index];

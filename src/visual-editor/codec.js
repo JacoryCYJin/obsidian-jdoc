@@ -403,16 +403,32 @@ class DocumentCodec {
       }
       case 'heading': return wrap(`h${token.depth}`, this.inline(token.tokens));
       case 'paragraph': case 'text': {
-        const html = this.inline(token.tokens || markdown.lexer(token.text || '', { gfm: true })[0]?.tokens);
+        const html = this.inline(token.tokens || markdown.lexer(token.text || '')[0]?.tokens);
         return /^<img\b[^>]*>\s*$/.test(html) ? html.replace('<img', '<img' + attr) : wrap('p', html);
       }
       case 'blockquote': return wrap('blockquote', token.tokens.map(item => this.block(item)).join(''));
       case 'hr': return `<hr${attr}>`;
       case 'code': return wrap('pre', `<code${token.lang ? ` class="language-${escapeHTML(token.lang.split(' ')[0])}"` : ''}>${escapeHTML(token.text)}</code>`, token.lang ? ` data-fe-code-info="${escapeHTML(token.lang)}"` : '');
       case 'list': {
-        const allTasks = token.items.every(item => item.task);
+        const items = token.items.map(item => {
+          if (item.task) {
+            return { isTask: true, checkedAttr: item.checked ? 'true' : 'false', tokens: item.tokens };
+          }
+          const first = item.tokens[0];
+          if (first && (first.type === 'text' || first.type === 'paragraph') && /^\[\?\](?:[ \t]|$)/.test(first.text || '')) {
+            const strippedText = (first.text || '').replace(/^\[\?\][ \t]?/, '');
+            const strippedRaw = (first.raw || '').replace(/^\[\?\][ \t]?/, '');
+            return {
+              isTask: true,
+              checkedAttr: 'question',
+              tokens: [{ ...first, text: strippedText, raw: strippedRaw, tokens: undefined }, ...item.tokens.slice(1)],
+            };
+          }
+          return { isTask: false, checkedAttr: '', tokens: item.tokens };
+        });
+        const allTasks = items.every(item => item.isTask);
         const tag = token.ordered ? 'ol' : 'ul';
-        return wrap(tag, token.items.map(item => `<li${item.task ? ` data-type="taskItem" data-checked="${!!item.checked}"` : ''}>${item.tokens.map(child => this.block(child)).join('') || '<p></p>'}</li>`).join(''), allTasks ? ' data-type="taskList"' : token.ordered ? ` start="${token.start}"` : '');
+        return wrap(tag, items.map(item => `<li${item.isTask ? ` data-type="taskItem" data-checked="${item.checkedAttr}"` : ''}>${item.tokens.map(child => this.block(child)).join('') || '<p></p>'}</li>`).join(''), allTasks ? ' data-type="taskList"' : token.ordered ? ` start="${token.start}"` : '');
       }
       case 'table': {
         const grid = tableGrid(token.tableRaw || token.raw);
@@ -420,6 +436,7 @@ class DocumentCodec {
         const meta = token.tableMeta || {};
         const hasHeaderRow = meta.hr !== false;
         const hasHeaderCol = meta.hc === true;
+        const tableCaption = typeof meta.cap === 'string' && meta.cap.trim() ? meta.cap.trim() : '';
         return wrap('table', '<tbody>' + grid.rows.map((row, y) => '<tr>' + row.map((_, x) => {
           const cell = grid.anchors.get(`${y}:${x}`);
           if (!cell) return '';
@@ -433,31 +450,52 @@ class DocumentCodec {
           const bg = colorValue(cellMeta?.bg);
           if (bg) styles.push('background-color:' + bg);
           return `<${tag} rowspan="${cell.bottom - y + 1}" colspan="${cell.right - x + 1}"${widths?.length ? ` colwidth="${widths.join(',')}"` : ''}${styles.length ? ` style="${styles.join(';')}"` : ''}>${this.blocks(splitTableCellBreaks(cell.text)) || '<p></p>'}</${tag}>`;
-        }).join('') + '</tr>').join('') + '</tbody>');
+        }).join('') + '</tr>').join('') + '</tbody>', tableCaption ? ` data-fe-table-caption="${escapeHTML(tableCaption)}"` : '');
       }
       case 'html': {
         const Parser = this.document.defaultView?.DOMParser || globalThis.DOMParser;
         const Serializer = this.document.defaultView?.XMLSerializer || globalThis.XMLSerializer;
         const parsed = typeof Parser === 'function' ? new Parser().parseFromString(token.text || token.raw, 'text/html') : null;
         const nodes = parsed ? [...parsed.body.children] : [];
-        if (nodes.length === 1 && ['P', 'IMG'].includes(nodes[0].tagName) && !nodes[0].querySelector('script,iframe,style')) {
-          const wrappedImg = nodes[0].tagName === 'P' && nodes[0].children.length === 1 && nodes[0].children[0].tagName === 'IMG' && !nodes[0].textContent.trim()
-            ? nodes[0].children[0]
-            : null;
-          const imported = this.document.importNode(wrappedImg || nodes[0], true);
-          const sourceId = attr.match(/"(.*?)"/)?.[1];
-          if (sourceId) imported.setAttribute('data-fe-source-id', sourceId);
-          if (wrappedImg) {
-            const wrapAlign = (nodes[0].style?.textAlign || nodes[0].getAttribute('align') || '').trim().toLowerCase();
+        if (nodes.length === 1 && ['P', 'IMG', 'FIGURE'].includes(nodes[0].tagName) && !nodes[0].querySelector('script,iframe,style')) {
+          let targetNode = null;
+          let wrapAlign = '';
+          let figureCaption = '';
+          if (nodes[0].tagName === 'FIGURE') {
+            const elChildren = [...nodes[0].children];
+            const imgs = elChildren.filter(el => el.tagName === 'IMG');
+            const figcaps = elChildren.filter(el => el.tagName === 'FIGCAPTION');
+            const hasExtraNodes = elChildren.some(el => el.tagName !== 'IMG' && el.tagName !== 'FIGCAPTION')
+              || [...nodes[0].childNodes].some(n => n.nodeType === 3 && n.textContent.trim());
+            if (imgs.length === 1 && figcaps.length <= 1 && !hasExtraNodes) {
+              targetNode = imgs[0];
+              wrapAlign = (nodes[0].style?.textAlign || nodes[0].getAttribute('align') || '').trim().toLowerCase();
+              figureCaption = (figcaps[0]?.textContent || '').trim();
+            }
+          } else {
+            const wrappedImg = nodes[0].tagName === 'P' && nodes[0].children.length === 1 && nodes[0].children[0].tagName === 'IMG' && !nodes[0].textContent.trim()
+              ? nodes[0].children[0]
+              : null;
+            targetNode = wrappedImg || nodes[0];
+            if (wrappedImg) wrapAlign = (nodes[0].style?.textAlign || nodes[0].getAttribute('align') || '').trim().toLowerCase();
+          }
+          if (targetNode) {
+            const imported = this.document.importNode(targetNode, true);
+            const sourceId = attr.match(/"(.*?)"/)?.[1];
+            if (sourceId) imported.setAttribute('data-fe-source-id', sourceId);
             if (['left', 'center', 'right'].includes(wrapAlign) && !imported.getAttribute('data-fe-image-align')) {
               imported.setAttribute('data-fe-image-align', wrapAlign);
             }
-          } else if (imported.tagName === 'P' && !imported.textContent.trim()) {
-            imported.textContent = '';
-            imported.setAttribute('data-fe-empty', 'true');
+            if (figureCaption && !imported.getAttribute('data-fe-caption')) {
+              imported.setAttribute('data-fe-caption', figureCaption);
+            }
+            if (nodes[0].tagName !== 'FIGURE' && targetNode === nodes[0] && imported.tagName === 'P' && !imported.textContent.trim()) {
+              imported.textContent = '';
+              imported.setAttribute('data-fe-empty', 'true');
+            }
+            const serialized = typeof Serializer === 'function' ? new Serializer().serializeToString(imported) : '';
+            return serialized.replace(/ xmlns="http:\/\/www\.w3\.org\/1999\/xhtml"/g, '');
           }
-          const serialized = typeof Serializer === 'function' ? new Serializer().serializeToString(imported) : '';
-          return serialized.replace(/ xmlns="http:\/\/www\.w3\.org\/1999\/xhtml"/g, '');
         }
         return this.protectedBlock(token, attr);
       }
@@ -569,7 +607,8 @@ class DocumentCodec {
       case 'bulletList': case 'orderedList': case 'taskList': return (node.content || []).map((item, index) => {
         const marker = node.type === 'orderedList' ? `${(attrs.start || 1) + index}. ` : '- ';
         const task = node.type === 'taskList' || item.type === 'taskItem';
-        const check = task ? `[${item.attrs?.checked ? 'x' : ' '}] ` : '';
+        const state = item.attrs?.checked;
+        const check = task ? `[${state === 'question' ? '?' : state ? 'x' : ' '}] ` : '';
         const text = joinBlocks((item.content || []).map(child => this.render(child))).trim().split('\n');
         const indent = ' '.repeat(marker.length + check.length);
         return marker + check + (text.shift() || '') + text.map(line => '\n' + (line ? indent + line : '')).join('');
@@ -585,6 +624,11 @@ class DocumentCodec {
       case 'image': case 'inlineImage': {
         const src = attrs.source || attrs.src || '';
         const align = node.type === 'image' && ['center', 'right'].includes(attrs.sourceAlign) ? attrs.sourceAlign : null;
+        const caption = node.type === 'image' ? String(attrs.caption || '').trim() : '';
+        if (caption) {
+          const img = `<img src="${escapeHTML(src)}" alt="${escapeHTML(attrs.alt || '')}"${attrs.title ? ` title="${escapeHTML(attrs.title)}"` : ''}${attrs.width ? ` width="${Number(attrs.width)}"` : ''}>`;
+          return `<figure${align ? ` style="text-align:${align}"` : ''}>${img}<figcaption>${escapeHTML(caption)}</figcaption></figure>`;
+        }
         if (attrs.width || align) {
           const img = `<img src="${escapeHTML(src)}" alt="${escapeHTML(attrs.alt || '')}"${attrs.title ? ` title="${escapeHTML(attrs.title)}"` : ''}${attrs.width ? ` width="${Number(attrs.width)}"` : ''}>`;
           return align ? `<p style="text-align:${align}">${img}</p>` : img;
@@ -697,10 +741,12 @@ class DocumentCodec {
     }
     const headerRow = row0Headers.length > 0 && row0Headers.every(Boolean);
     const headerColumn = col0Headers.length > 0 && col0Headers.every(Boolean);
+    const tableCaption = typeof node.attrs?.sourceCaption === 'string' ? node.attrs.sourceCaption.trim() : '';
     const tableMeta = {};
     if (widths.length) tableMeta.w = widths.map(value => value || 120);
     if (!headerRow) tableMeta.hr = false;
     if (headerColumn) tableMeta.hc = true;
+    if (tableCaption) tableMeta.cap = tableCaption;
     if (Object.keys(cellOverrides).length) tableMeta.c = cellOverrides;
     const metaComment = Object.keys(tableMeta).length ? `<!-- jdoc:table ${JSON.stringify(tableMeta)} -->\n` : '';
     return metaComment + [line(rows[0]), line(separator), ...rows.slice(1).map(line)].join('\n');

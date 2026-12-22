@@ -1,4 +1,4 @@
-const { Extension, Mark, Node } = require('@tiptap/core');
+const { Extension, Mark, Node, mergeAttributes } = require('@tiptap/core');
 const { Plugin, PluginKey } = require('@tiptap/pm/state');
 const { Decoration, DecorationSet } = require('@tiptap/pm/view');
 const { StarterKit } = require('@tiptap/starter-kit');
@@ -50,6 +50,13 @@ const SourceAttributes = Extension.create({
     { types: ['bulletList'], attributes: { sourcePageList: dataAttribute('data-fe-page-list') } },
     { types: ['codeBlock'], attributes: {
       sourceWrap: dataAttribute('data-fe-code-wrap'), sourceCaption: dataAttribute('data-fe-code-caption'), sourceInfo: dataAttribute('data-fe-code-info'),
+    } },
+    { types: ['table'], attributes: {
+      sourceCaption: {
+        default: null,
+        parseHTML: el => el.getAttribute('data-fe-table-caption') || null,
+        renderHTML: attrs => attrs.sourceCaption ? { 'data-fe-table-caption': attrs.sourceCaption } : {},
+      },
     } },
     { types: ['tableCell', 'tableHeader'], attributes: {
       sourceFill: {
@@ -121,6 +128,113 @@ const BlockHoverHighlight = Extension.create({
     })];
   },
 });
+const TASK_VISUALLY_HIDDEN = 'position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;';
+const normalizeTaskState = value => value === 'question' ? 'question' : value === true || value === '' || value === 'true';
+const nextTaskState = value => value === true ? 'question' : value === 'question' ? false : true;
+const taskStateLabel = state => state === 'question' ? '待确认任务项' : state === true ? '已完成任务项' : '未完成任务项';
+const TriStateTaskItem = TaskItem.extend({
+  addAttributes() {
+    return {
+      checked: {
+        default: false,
+        keepOnSplit: false,
+        parseHTML: element => {
+          const dataChecked = element.getAttribute('data-checked');
+          if (dataChecked === 'question') return 'question';
+          return dataChecked === '' || dataChecked === 'true';
+        },
+        renderHTML: attributes => ({
+          'data-checked': attributes.checked === 'question' ? 'question' : String(Boolean(attributes.checked)),
+        }),
+      },
+    };
+  },
+  renderHTML({ node, HTMLAttributes }) {
+    const state = normalizeTaskState(node.attrs.checked);
+    return [
+      'li',
+      mergeAttributes(this.options.HTMLAttributes, HTMLAttributes, {
+        'data-type': this.name,
+        'data-checked': state === 'question' ? 'question' : String(state),
+      }),
+      [
+        'label',
+        ['input', {
+          type: 'checkbox',
+          checked: state === true ? 'checked' : null,
+          'aria-checked': state === 'question' ? 'mixed' : String(state === true),
+        }],
+        ['span'],
+      ],
+      ['div', 0],
+    ];
+  },
+  addNodeView() {
+    return ({ node, HTMLAttributes, getPos, editor }) => {
+      const listItem = document.createElement('li');
+      const checkboxWrapper = document.createElement('label');
+      const checkboxStyler = document.createElement('span');
+      const checkbox = document.createElement('input');
+      const content = document.createElement('div');
+      checkboxStyler.style.cssText = TASK_VISUALLY_HIDDEN;
+      checkboxWrapper.contentEditable = 'false';
+      checkbox.type = 'checkbox';
+      const syncState = currentNode => {
+        const state = normalizeTaskState(currentNode.attrs.checked);
+        listItem.dataset.checked = state === 'question' ? 'question' : String(state);
+        checkbox.checked = state === true;
+        checkbox.indeterminate = false;
+        checkbox.setAttribute('aria-checked', state === 'question' ? 'mixed' : String(state === true));
+        const label = taskStateLabel(state);
+        checkbox.setAttribute('aria-label', label);
+        checkboxStyler.textContent = label;
+      };
+      checkbox.addEventListener('mousedown', event => event.preventDefault());
+      checkbox.addEventListener('click', event => {
+        if (!editor.isEditable && !this.options.onReadOnlyChecked) {
+          event.preventDefault();
+          return;
+        }
+        if (editor.isEditable && typeof getPos === 'function') {
+          let handled = false;
+          editor.chain().focus(undefined, { scrollIntoView: false }).command(({ tr }) => {
+            const position = getPos();
+            if (typeof position !== 'number') return false;
+            const currentNode = tr.doc.nodeAt(position);
+            if (!currentNode) return false;
+            const next = nextTaskState(normalizeTaskState(currentNode.attrs.checked));
+            tr.setNodeMarkup(position, undefined, { ...currentNode.attrs, checked: next });
+            handled = true;
+            return true;
+          }).run();
+          if (!handled) event.preventDefault();
+        } else if (!editor.isEditable && this.options.onReadOnlyChecked) {
+          event.preventDefault();
+          this.options.onReadOnlyChecked(node, nextTaskState(normalizeTaskState(node.attrs.checked)));
+        }
+      });
+      Object.entries(this.options.HTMLAttributes).forEach(([key, value]) => {
+        if (value !== null && value !== undefined) listItem.setAttribute(key, value);
+      });
+      Object.entries(HTMLAttributes).forEach(([key, value]) => {
+        if (value !== null && value !== undefined) listItem.setAttribute(key, value);
+      });
+      listItem.setAttribute('data-type', this.name);
+      syncState(node);
+      checkboxWrapper.append(checkbox, checkboxStyler);
+      listItem.append(checkboxWrapper, content);
+      return {
+        dom: listItem,
+        contentDOM: content,
+        update: updatedNode => {
+          if (updatedNode.type !== this.type) return false;
+          syncState(updatedNode);
+          return true;
+        },
+      };
+    };
+  },
+});
 function editorExtensions(app, sourcePath) {
   return [
     StarterKit.configure({ bulletList: false, orderedList: false, code: false, codeBlock: false, heading: { levels: [1, 2, 3, 4, 5, 6] }, link: { openOnClick: false, autolink: true, defaultProtocol: 'https', protocols: ['obsidian'] } }),
@@ -128,7 +242,7 @@ function editorExtensions(app, sourcePath) {
     TextStyle, Color, BackgroundColor, Highlight.configure({ multicolor: true }),
     TextAlign.configure({ types: ['heading', 'paragraph'] }),
     TableKit.configure({ table: { resizable: true, lastColumnResizable: true, cellMinWidth: 48 } }),
-    TaskList, TaskItem.configure({ nested: true }),
+    TaskList, TriStateTaskItem.configure({ nested: true }),
     Callout, Columns, Column, HeadingFold.configure({ app, sourcePath }), MathInline, MathBlock, SearchHighlight, BlockHoverHighlight, imageExtension(app, sourcePath), inlineImageExtension(app, sourcePath), sourceMedia(app, sourcePath), PreservedBlock,
     boardExtension(app, sourcePath), FootnoteRef, FootnoteDefinition, SourceAttributes, SourceInline,
   ];

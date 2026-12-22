@@ -200,15 +200,24 @@ const { VisualSurface } = require(path.join(rootDir, "src/visual-editor/surface.
       node: { type: { name: "heading" }, attrs: { level: 2 }, textContent: `Heading ${i}` },
     }));
     let rectCalls = 0;
+    const headingTops = docHeadings.map((_, i) => {
+      if (i === 24) return -200;
+      if (i === 25) return 40;
+      if (i === 26) return 150;
+      if (i === 27) return 520;
+      return i < 24 ? (i - 24) * 200 - 400 : 520 + (i - 27) * 200;
+    });
     const headingDomEls = docHeadings.map((_, i) => {
       const el = perfDom.window.document.createElement("h2");
-      el.getBoundingClientRect = () => { rectCalls++; return { top: i * 80 - 2000 }; };
+      el.getBoundingClientRect = () => { rectCalls++; return { top: headingTops[i] }; };
       return el;
     });
     const listEl = perfDom.window.document.createElement("div");
     const scrollerEl = perfDom.window.document.createElement("div");
     scrollerEl.scrollTop = 500;
-    scrollerEl.getBoundingClientRect = () => ({ top: 0 });
+    Object.defineProperty(scrollerEl, "clientHeight", { value: 600, configurable: true });
+    Object.defineProperty(scrollerEl, "scrollHeight", { value: 4500, configurable: true });
+    scrollerEl.getBoundingClientRect = () => ({ top: 0, bottom: 600 });
     scrollerEl.scrollTo = () => {};
     let scrolledTargetPos = -1;
     const mockOutline = Object.create(outlineProto);
@@ -256,11 +265,16 @@ const { VisualSurface } = require(path.join(rootDir, "src/visual-editor/surface.
       firstHeadingBtn.click();
       assert.strictEqual(scrolledTargetPos, 45, "Click must scroll to updated in-place pos");
 
-      // Binary search active heading check (25 * 80 - 2000 = 0 <= 56, 26 * 80 - 2000 = 80 > 56 => item index 26)
+      // Viewport visible-coverage check: heading 26 [150..520] covers 370px in [0..600] => item index 27
       rectCalls = 0;
       mockOutline.updateActive();
-      assert.strictEqual(mockOutline.activeIndex, 26, "Binary search should match heading 25 (item index 26)");
-      assert.ok(rectCalls < 12, `Expected O(log N) rect reads on 50 headings, got ${rectCalls}`);
+      assert.strictEqual(mockOutline.activeIndex, 27, "Max visible height should match heading 26 (item index 27)");
+      assert.ok(rectCalls < 18, `Expected O(log N + K) rect reads on 50 headings, got ${rectCalls}`);
+
+      // Bottom-of-scroll fallback should highlight the last item
+      scrollerEl.scrollTop = 3900;
+      mockOutline.updateActive();
+      assert.strictEqual(mockOutline.activeIndex, 50, "Bottom scroll fallback should match last heading");
     } finally {
       FOLD_KEY.getState = origGetState;
     }
@@ -1177,6 +1191,7 @@ const { VisualSurface } = require(path.join(rootDir, "src/visual-editor/surface.
         SEARCH_KEY,
         DocumentSearch,
         findDocumentMatches,
+        highlightMathTokensInElement,
         isWindowsOrLinux,
         isFindShortcut,
         isFindNextShortcut,
@@ -1233,6 +1248,84 @@ const { VisualSurface } = require(path.join(rootDir, "src/visual-editor/surface.
         searchCtrl.close({ focusEditor: false });
         assert.strictEqual(searchCtrl.isOpen(), false);
         assert.strictEqual(SEARCH_KEY.getState(ed.state).matches.length, 0);
+
+        // Math search: text + inline math + block math in document order with Decoration.node
+        const mathEd = new Editor({
+          element: mount,
+          extensions: editorExtensions(null, "test-search-math.md"),
+          content: '<p>前置 2a 文本 <span data-fe-math-inline="true" data-latex="x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}"></span></p><div data-fe-math-block="true" data-latex="x_1 + x_2 = -\\frac{b}{2a}"></div>',
+        });
+        const mathHits = findDocumentMatches(mathEd.state.doc, "2a");
+        assert.strictEqual(mathHits.length, 3);
+        assert.strictEqual(!!mathHits[0].isNode, false);
+        assert.strictEqual(mathHits[1].isNode, true);
+        assert.strictEqual(mathHits[2].isNode, true);
+        assert.ok(mathHits[0].from < mathHits[1].from && mathHits[1].from < mathHits[2].from);
+
+        // Token-level MathJax CHTML highlighting & fallback for structural commands
+        const tokenWrap = searchDom.window.document.createElement("span");
+        tokenWrap.className = "fe-rich-math-inline fe-rich-search-match is-active";
+        tokenWrap.innerHTML = '<mjx-container jax="CHTML"><mjx-mn data-latex="2">2</mjx-mn><mjx-mi data-latex="a">a</mjx-mi><mjx-mi data-latex="b">b</mjx-mi></mjx-container>';
+        const scopedOk = highlightMathTokensInElement(tokenWrap, "2a", { caseSensitive: false, isActive: true });
+        assert.strictEqual(scopedOk, true);
+        assert.strictEqual(tokenWrap.classList.contains("fe-rich-search-math-scoped"), true);
+        const leaves = tokenWrap.querySelectorAll("mjx-mn, mjx-mi");
+        assert.strictEqual(leaves[0].classList.contains("fe-rich-search-math-token"), true);
+        assert.strictEqual(leaves[0].classList.contains("is-active"), true);
+        assert.strictEqual(leaves[1].classList.contains("fe-rich-search-math-token"), true);
+        assert.strictEqual(leaves[1].classList.contains("is-active"), true);
+        assert.strictEqual(leaves[2].classList.contains("fe-rich-search-math-token"), false);
+
+        const fracWrap = searchDom.window.document.createElement("span");
+        fracWrap.className = "fe-rich-math-inline fe-rich-search-match";
+        fracWrap.innerHTML = '<mjx-container jax="CHTML"><mjx-mn data-latex="2">2</mjx-mn><mjx-mi data-latex="a">a</mjx-mi></mjx-container>';
+        const fracOk = highlightMathTokensInElement(fracWrap, "\\frac", { caseSensitive: false, isActive: false });
+        assert.strictEqual(fracOk, false);
+        assert.strictEqual(fracWrap.classList.contains("fe-rich-search-math-scoped"), false);
+        assert.strictEqual(fracWrap.querySelectorAll(".fe-rich-search-math-token").length, 0);
+        assert.strictEqual(fracWrap.querySelectorAll(".fe-rich-search-math-box").length, 0);
+
+        // Unified per-hit bounding-box union overlay
+        const boxWrap = searchDom.window.document.createElement("span");
+        boxWrap.className = "fe-rich-math-inline fe-rich-search-match is-active";
+        boxWrap.innerHTML = '<span class="fe-rich-math-render"><mjx-container jax="CHTML"><mjx-mn data-latex="2">2</mjx-mn><mjx-mi data-latex="a">a</mjx-mi><mjx-mi data-latex="b">b</mjx-mi></mjx-container></span>';
+        const boxHost = boxWrap.querySelector(".fe-rich-math-render");
+        boxHost.getBoundingClientRect = () => ({ left: 100, top: 20, right: 140, bottom: 40, width: 40, height: 20 });
+        const boxLeaves = boxWrap.querySelectorAll("mjx-mn, mjx-mi");
+        boxLeaves[0].getBoundingClientRect = () => ({ left: 110, top: 26, right: 118, bottom: 37, width: 8, height: 11 });
+        boxLeaves[1].getBoundingClientRect = () => ({ left: 118, top: 30, right: 126, bottom: 37, width: 8, height: 7 });
+        boxLeaves[2].getBoundingClientRect = () => ({ left: 126, top: 25, right: 133, bottom: 37, width: 7, height: 12 });
+        const boxOk = highlightMathTokensInElement(boxWrap, "2a", { caseSensitive: false, isActive: true });
+        assert.strictEqual(boxOk, true);
+        assert.strictEqual(boxWrap.classList.contains("fe-rich-search-math-scoped"), true);
+        const boxes = boxWrap.querySelectorAll(".fe-rich-search-math-box");
+        assert.strictEqual(boxes.length, 1);
+        assert.strictEqual(boxes[0].classList.contains("is-active"), true);
+        assert.strictEqual(boxes[0].style.left, "8.5px");
+        assert.strictEqual(boxes[0].style.top, "4px");
+        assert.strictEqual(boxes[0].style.width, "19px");
+        assert.strictEqual(boxes[0].style.height, "15px");
+        assert.strictEqual(boxWrap.querySelectorAll(".fe-rich-search-math-token").length, 0);
+
+        const mathSearchCtrl = new DocumentSearch({ root, editor: mathEd, toolbar: { hidden: true } });
+        mathSearchCtrl.open();
+        mathSearchCtrl.applyQuery("2a", { scroll: false });
+        assert.strictEqual(mathSearchCtrl.countEl.textContent, "1 / 3");
+        mathSearchCtrl.step(1);
+        assert.strictEqual(mathSearchCtrl.countEl.textContent, "2 / 3");
+        mathSearchCtrl.step(1);
+        assert.strictEqual(mathSearchCtrl.countEl.textContent, "3 / 3");
+        const prevRaf = globalThis.requestAnimationFrame;
+        globalThis.requestAnimationFrame = () => 0;
+        try {
+          mathSearchCtrl.close({ focusEditor: true });
+        } finally {
+          if (prevRaf === undefined) delete globalThis.requestAnimationFrame;
+          else globalThis.requestAnimationFrame = prevRaf;
+        }
+        mathSearchCtrl.destroy();
+        mathEd.destroy();
+
         searchCtrl.destroy();
         ed.destroy();
       } finally {
@@ -1301,6 +1394,178 @@ const { VisualSurface } = require(path.join(rootDir, "src/visual-editor/surface.
         mathDom.window.close();
       }
       console.log("PASS LaTeX math inline/block parsing, table support, price/code isolation & round-trip");
+    }
+
+    // Image & table caption round-trip and clear-to-clean tests
+    {
+      const { Editor } = require("@tiptap/core");
+      const { editorExtensions } = require(path.join(rootDir, "src/visual-editor/schema.js"));
+      const capDom = new JSDOM("<!doctype html><html><body><div id='croot'></div></body></html>");
+      const cPrevGlobals = {};
+      for (const k of ["window", "document", "HTMLElement", "Node", "navigator", "getComputedStyle"]) {
+        cPrevGlobals[k] = Object.getOwnPropertyDescriptor(globalThis, k);
+        Object.defineProperty(globalThis, k, { configurable: true, writable: true, value: capDom.window[k] });
+      }
+      const prevResizeObserver = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
+      const prevRAF = Object.getOwnPropertyDescriptor(globalThis, "requestAnimationFrame");
+      globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+      globalThis.requestAnimationFrame = cb => setTimeout(cb, 0);
+      try {
+        const capSrc = [
+          '<figure style="text-align:center"><img src="a.png" alt="示例" width="420"><figcaption>图一说明</figcaption></figure>',
+          "",
+          '<!-- jdoc:table {"w":[120,180],"cap":"表一说明"} -->',
+          "| 列1 | 列2 |",
+          "| --- | --- |",
+          "| A | B |",
+        ].join("\n");
+        const cCodec = new DocumentCodec(capDom.window.document, { sourcePath: "cap.md" });
+        const cHtml = cCodec.parse(capSrc);
+        assert.strictEqual(cCodec.unsupported.length, 0);
+        assert.ok(cHtml.includes('data-fe-caption="图一说明"'));
+        assert.ok(cHtml.includes('data-fe-image-align="center"'));
+        assert.ok(cHtml.includes('data-fe-table-caption="表一说明"'));
+
+        const mount = capDom.window.document.getElementById("croot");
+        const capApp = { metadataCache: { getFirstLinkpathDest: () => null }, vault: { getResourcePath: () => "" } };
+        const ed = new Editor({
+          element: mount,
+          extensions: editorExtensions(capApp, "cap.md"),
+          content: cHtml,
+        });
+        const json = ed.getJSON();
+        cCodec.bind(json);
+        assert.strictEqual(cCodec.serialize(json), capSrc);
+
+        // Editing captions and clearing captions should serialize cleanly
+        const edited = JSON.parse(JSON.stringify(json));
+        edited.content[0].attrs.caption = "更新图注";
+        edited.content[1].attrs.sourceCaption = "更新表注";
+        const editedOut = cCodec.serialize(edited);
+        assert.ok(editedOut.includes('<figure style="text-align:center"><img src="a.png" alt="示例" width="420"><figcaption>更新图注</figcaption></figure>'));
+        assert.ok(editedOut.includes('<!-- jdoc:table {"w":[120,180],"cap":"更新表注"} -->'));
+
+        // Clearing captions reverts image to aligned <img> / markdown and strips cap from table
+        const cleared = JSON.parse(JSON.stringify(json));
+        cleared.content[0].attrs.caption = "";
+        cleared.content[0].attrs.width = null;
+        cleared.content[0].attrs.sourceAlign = null;
+        cleared.content[1].attrs.sourceCaption = null;
+        // Remove column widths from table cells so no metadata remains
+        for (const row of cleared.content[1].content) {
+          for (const cell of row.content) cell.attrs.colwidth = null;
+        }
+        const clearedOut = cCodec.serialize(cleared);
+        assert.strictEqual(clearedOut, [
+          '![示例](a.png)',
+          "",
+          "| 列1 | 列2 |",
+          "| --- | --- |",
+          "| A | B |",
+        ].join("\n"));
+        ed.destroy();
+      } finally {
+        if (prevResizeObserver) Object.defineProperty(globalThis, "ResizeObserver", prevResizeObserver);
+        else delete globalThis.ResizeObserver;
+        if (prevRAF) Object.defineProperty(globalThis, "requestAnimationFrame", prevRAF);
+        else delete globalThis.requestAnimationFrame;
+        for (const [k, d] of Object.entries(cPrevGlobals)) {
+          if (d) Object.defineProperty(globalThis, k, d);
+          else delete globalThis[k];
+        }
+        capDom.window.close();
+      }
+      console.log("PASS image & table caption parsing, editing, clearing & round-trip");
+    }
+
+    // Tri-state task checkbox round-trip & click cycle test
+    {
+      const { Editor } = require("@tiptap/core");
+      const { editorExtensions } = require(path.join(rootDir, "src/visual-editor/schema.js"));
+      const triDom = new JSDOM("<!doctype html><html><body><div id='troot'></div></body></html>");
+      const tPrevGlobals = {};
+      for (const k of ["window", "document", "HTMLElement", "Node", "navigator", "getComputedStyle"]) {
+        tPrevGlobals[k] = Object.getOwnPropertyDescriptor(globalThis, k);
+        Object.defineProperty(globalThis, k, { configurable: true, writable: true, value: triDom.window[k] });
+      }
+      const prevResizeObserver = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
+      const prevRAF = Object.getOwnPropertyDescriptor(globalThis, "requestAnimationFrame");
+      globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+      globalThis.requestAnimationFrame = cb => setTimeout(cb, 0);
+      try {
+        const triSrc = [
+          "- [ ] 未勾",
+          "- [x] 已勾",
+          "- [?] 已知 $BD$ 平分 $\\angle ABC$ **加粗**",
+        ].join("\n");
+        const tCodec = new DocumentCodec(triDom.window.document, { sourcePath: "tri.md" });
+        const tHtml = tCodec.parse(triSrc);
+        assert.strictEqual(tCodec.unsupported.length, 0);
+        assert.ok(tHtml.includes('data-type="taskList"'));
+        assert.ok(tHtml.includes('data-checked="question"'));
+        assert.ok(tHtml.includes('data-fe-math-inline="true"'));
+        assert.ok(tHtml.includes('data-latex="BD"'));
+
+        const mount = triDom.window.document.getElementById("troot");
+        const tApp = { metadataCache: { getFirstLinkpathDest: () => null }, vault: { getResourcePath: () => "" } };
+        const ed = new Editor({
+          element: mount,
+          extensions: editorExtensions(tApp, "tri.md"),
+          content: tHtml,
+        });
+        const initJson = ed.getJSON();
+        tCodec.bind(initJson);
+        assert.strictEqual(tCodec.serialize(initJson), triSrc);
+
+        const items = mount.querySelectorAll('ul[data-type="taskList"] > li[data-checked]');
+        assert.strictEqual(items.length, 3);
+        const firstInput = items[0].querySelector('input[type="checkbox"]');
+        const thirdInput = items[2].querySelector('input[type="checkbox"]');
+        assert.strictEqual(items[0].dataset.checked, "false");
+        assert.strictEqual(firstInput.checked, false);
+        assert.strictEqual(items[2].dataset.checked, "question");
+        assert.strictEqual(thirdInput.checked, false);
+        assert.strictEqual(thirdInput.getAttribute("aria-checked"), "mixed");
+
+        // Click 1: false -> true
+        firstInput.dispatchEvent(new triDom.window.MouseEvent("click", { bubbles: true, cancelable: true }));
+        assert.strictEqual(items[0].dataset.checked, "true");
+        assert.strictEqual(firstInput.checked, true);
+        assert.strictEqual(firstInput.getAttribute("aria-checked"), "true");
+        assert.strictEqual(tCodec.serialize(ed.getJSON()), ["- [x] 未勾", "- [x] 已勾", "- [?] 已知 $BD$ 平分 $\\angle ABC$ **加粗**"].join("\n"));
+
+        // Click 2: true -> question
+        firstInput.dispatchEvent(new triDom.window.MouseEvent("click", { bubbles: true, cancelable: true }));
+        assert.strictEqual(items[0].dataset.checked, "question");
+        assert.strictEqual(firstInput.checked, false);
+        assert.strictEqual(firstInput.getAttribute("aria-checked"), "mixed");
+        assert.strictEqual(tCodec.serialize(ed.getJSON()), ["- [?] 未勾", "- [x] 已勾", "- [?] 已知 $BD$ 平分 $\\angle ABC$ **加粗**"].join("\n"));
+
+        // Click 3: question -> false
+        firstInput.dispatchEvent(new triDom.window.MouseEvent("click", { bubbles: true, cancelable: true }));
+        assert.strictEqual(items[0].dataset.checked, "false");
+        assert.strictEqual(firstInput.checked, false);
+        assert.strictEqual(firstInput.getAttribute("aria-checked"), "false");
+        assert.strictEqual(tCodec.serialize(ed.getJSON()), triSrc);
+
+        // Toggle originally-[?] item: question -> false without duplicating "[?] "
+        thirdInput.dispatchEvent(new triDom.window.MouseEvent("click", { bubbles: true, cancelable: true }));
+        assert.strictEqual(items[2].dataset.checked, "false");
+        assert.strictEqual(tCodec.serialize(ed.getJSON()), ["- [ ] 未勾", "- [x] 已勾", "- [ ] 已知 $BD$ 平分 $\\angle ABC$ **加粗**"].join("\n"));
+
+        ed.destroy();
+      } finally {
+        if (prevResizeObserver) Object.defineProperty(globalThis, "ResizeObserver", prevResizeObserver);
+        else delete globalThis.ResizeObserver;
+        if (prevRAF) Object.defineProperty(globalThis, "requestAnimationFrame", prevRAF);
+        else delete globalThis.requestAnimationFrame;
+        for (const [k, d] of Object.entries(tPrevGlobals)) {
+          if (d) Object.defineProperty(globalThis, k, d);
+          else delete globalThis[k];
+        }
+        triDom.window.close();
+      }
+      console.log("PASS tri-state task checkbox round-trip & click cycle");
     }
 
     // Verify CSS scanner safety and <5MB bundle size for dist/main.js

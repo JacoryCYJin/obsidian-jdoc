@@ -45,32 +45,56 @@ function findDocumentMatches(doc, query, { caseSensitive = false } = {}) {
   const needle = caseSensitive ? q : q.toLowerCase();
   const matches = [];
   doc.descendants((node, pos) => {
+    if (node.type?.name === 'mathBlock') {
+      const latex = String(node.attrs?.latex || '');
+      const hay = caseSensitive ? latex : latex.toLowerCase();
+      if (hay && hay.includes(needle)) {
+        matches.push({ from: pos, to: pos + node.nodeSize, isNode: true });
+      }
+      return false;
+    }
     if (!node.isTextblock) return true;
     let blockText = '';
     const spans = [];
+    const inlineMathMatches = [];
     node.forEach((child, offset) => {
       if (child.isText && child.text) {
         const textStart = blockText.length;
         const docStart = pos + 1 + offset;
         blockText += child.text;
         spans.push({ textStart, textEnd: blockText.length, docStart });
-      } else if (!child.isText) {
+      } else {
+        if (child.type?.name === 'mathInline') {
+          const latex = String(child.attrs?.latex || '');
+          const hay = caseSensitive ? latex : latex.toLowerCase();
+          if (hay && hay.includes(needle)) {
+            inlineMathMatches.push({ from: pos + 1 + offset, to: pos + 1 + offset + child.nodeSize, isNode: true });
+          }
+        }
         blockText += '\uFFFC';
       }
     });
-    if (!blockText || blockText.length < needle.length) return false;
-    const haystack = caseSensitive ? blockText : blockText.toLowerCase();
-    let searchFrom = 0;
-    while (searchFrom <= haystack.length - needle.length) {
-      const hit = haystack.indexOf(needle, searchFrom);
-      if (hit === -1) break;
-      const hitEnd = hit + needle.length;
-      const from = mapTextOffsetToDocPos(spans, hit, false);
-      const to = mapTextOffsetToDocPos(spans, hitEnd, true);
-      if (from !== null && to !== null && to > from) {
-        matches.push({ from, to });
+    const textMatches = [];
+    if (blockText && blockText.length >= needle.length) {
+      const haystack = caseSensitive ? blockText : blockText.toLowerCase();
+      let searchFrom = 0;
+      while (searchFrom <= haystack.length - needle.length) {
+        const hit = haystack.indexOf(needle, searchFrom);
+        if (hit === -1) break;
+        const hitEnd = hit + needle.length;
+        const from = mapTextOffsetToDocPos(spans, hit, false);
+        const to = mapTextOffsetToDocPos(spans, hitEnd, true);
+        if (from !== null && to !== null && to > from) {
+          textMatches.push({ from, to });
+        }
+        searchFrom = hit + Math.max(1, needle.length);
       }
-      searchFrom = hit + Math.max(1, needle.length);
+    }
+    if (inlineMathMatches.length) {
+      const combined = [...textMatches, ...inlineMathMatches].sort((a, b) => a.from - b.from);
+      matches.push(...combined);
+    } else if (textMatches.length) {
+      matches.push(...textMatches);
     }
     return false;
   });
@@ -79,12 +103,89 @@ function findDocumentMatches(doc, query, { caseSensitive = false } = {}) {
 
 function buildDecorations(doc, matches, activeIndex) {
   if (!matches.length) return DecorationSet.empty;
-  const decorations = matches.map((match, idx) => Decoration.inline(
-    match.from,
-    match.to,
-    { class: idx === activeIndex ? 'fe-rich-search-match is-active' : 'fe-rich-search-match' }
-  ));
+  const decorations = matches.map((match, idx) => {
+    const attrs = { class: idx === activeIndex ? 'fe-rich-search-match is-active' : 'fe-rich-search-match' };
+    return match.isNode
+      ? Decoration.node(match.from, match.to, attrs)
+      : Decoration.inline(match.from, match.to, attrs);
+  });
   return DecorationSet.create(doc, decorations);
+}
+
+function highlightMathTokensInElement(el, query, { caseSensitive = false, isActive = false } = {}) {
+  const q = String(query || '');
+  if (!el || !q || typeof el.querySelectorAll !== 'function') return false;
+  const leaves = Array.from(el.querySelectorAll('mjx-mn, mjx-mi, mjx-mo, mjx-mtext'));
+  if (!leaves.length) return false;
+  const items = [];
+  let joined = '';
+  for (const leaf of leaves) {
+    const raw = leaf.getAttribute('data-latex') || leaf.textContent || '';
+    const start = joined.length;
+    joined += raw;
+    items.push({ leaf, start, end: joined.length });
+  }
+  const hay = caseSensitive ? joined : joined.toLowerCase();
+  const needle = caseSensitive ? q : q.toLowerCase();
+  const hitGroups = [];
+  let from = 0;
+  while (from <= hay.length - needle.length) {
+    const hit = hay.indexOf(needle, from);
+    if (hit === -1) break;
+    const hitEnd = hit + needle.length;
+    const group = [];
+    for (const item of items) {
+      if (item.start < hitEnd && item.end > hit) group.push(item.leaf);
+    }
+    if (group.length) hitGroups.push(group);
+    from = hit + Math.max(1, needle.length);
+  }
+  if (!hitGroups.length) return false;
+
+  const host = el.querySelector('.fe-rich-math-render') || el;
+  const doc = el.ownerDocument;
+  const hostRect = typeof host.getBoundingClientRect === 'function' ? host.getBoundingClientRect() : null;
+  let placedBox = false;
+  if (hostRect && doc) {
+    for (const group of hitGroups) {
+      let minLeft = Infinity;
+      let minTop = Infinity;
+      let maxRight = -Infinity;
+      let maxBottom = -Infinity;
+      for (const leaf of group) {
+        if (typeof leaf.getBoundingClientRect !== 'function') continue;
+        const r = leaf.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) {
+          if (r.left < minLeft) minLeft = r.left;
+          if (r.top < minTop) minTop = r.top;
+          if (r.right > maxRight) maxRight = r.right;
+          if (r.bottom > maxBottom) maxBottom = r.bottom;
+        }
+      }
+      if (minLeft < maxRight && minTop < maxBottom) {
+        const box = doc.createElement('span');
+        box.className = isActive ? 'fe-rich-search-math-box is-active' : 'fe-rich-search-math-box';
+        box.setAttribute('aria-hidden', 'true');
+        box.style.left = `${minLeft - hostRect.left - 1.5}px`;
+        box.style.top = `${minTop - hostRect.top - 2}px`;
+        box.style.width = `${maxRight - minLeft + 3}px`;
+        box.style.height = `${maxBottom - minTop + 4}px`;
+        host.appendChild(box);
+        placedBox = true;
+      }
+    }
+  }
+
+  if (!placedBox) {
+    for (const group of hitGroups) {
+      for (const leaf of group) {
+        leaf.classList.add('fe-rich-search-math-token');
+        if (isActive) leaf.classList.add('is-active');
+      }
+    }
+  }
+  el.classList.add('fe-rich-search-math-scoped');
+  return true;
 }
 
 function createEmptySearchState() {
@@ -280,6 +381,7 @@ class DocumentSearch {
       this.applyQuery(this.input.value, { scroll: true });
     } else {
       this.syncUI();
+      this.syncMathTokenHighlights();
     }
     this.input.focus();
     this.input.select?.();
@@ -303,6 +405,7 @@ class DocumentSearch {
       caseSensitive: this.caseSensitive,
     }));
     const nextState = this.syncUI();
+    this.syncMathTokenHighlights();
     if (scroll && nextState.activeIndex >= 0) {
       this.scrollToActive(nextState.matches[nextState.activeIndex]);
     }
@@ -318,8 +421,35 @@ class DocumentSearch {
     }
     editor.view.dispatch(editor.state.tr.setMeta(SEARCH_KEY, { action: 'step', delta }));
     const nextState = this.syncUI();
+    this.syncMathTokenHighlights();
     if (nextState.activeIndex >= 0) {
       this.scrollToActive(nextState.matches[nextState.activeIndex]);
+    }
+  }
+
+  clearMathTokenHighlights() {
+    if (!this.root || typeof this.root.querySelectorAll !== 'function') return;
+    for (const box of this.root.querySelectorAll('.fe-rich-search-math-box')) {
+      box.remove();
+    }
+    for (const leaf of this.root.querySelectorAll('.fe-rich-search-math-token')) {
+      leaf.classList.remove('fe-rich-search-math-token', 'is-active');
+    }
+    for (const el of this.root.querySelectorAll('.fe-rich-search-math-scoped')) {
+      el.classList.remove('fe-rich-search-math-scoped');
+    }
+  }
+
+  syncMathTokenHighlights() {
+    this.clearMathTokenHighlights();
+    const state = this.getPluginState();
+    if (!state.query || !this.root || typeof this.root.querySelectorAll !== 'function') return;
+    const wrappers = this.root.querySelectorAll('.fe-rich-math-inline.fe-rich-search-match, .fe-rich-math-block.fe-rich-search-match');
+    for (const el of wrappers) {
+      highlightMathTokensInElement(el, state.query, {
+        caseSensitive: state.caseSensitive,
+        isActive: el.classList.contains('is-active'),
+      });
     }
   }
 
@@ -378,10 +508,14 @@ class DocumentSearch {
     const current = this.getPluginState();
     const activeMatch = current.activeIndex >= 0 ? current.matches[current.activeIndex] : null;
     this.panel.hidden = true;
+    this.clearMathTokenHighlights();
     if (editor && !editor.isDestroyed) {
       let tr = editor.state.tr.setMeta(SEARCH_KEY, { action: 'clear' });
       if (focusEditor && activeMatch && activeMatch.to <= editor.state.doc.content.size) {
-        tr = tr.setSelection(TextSelection.create(tr.doc, activeMatch.from, activeMatch.to));
+        const sel = activeMatch.isNode
+          ? TextSelection.near(tr.doc.resolve(Math.min(activeMatch.from, tr.doc.content.size)))
+          : TextSelection.create(tr.doc, activeMatch.from, activeMatch.to);
+        tr = tr.setSelection(sel);
       }
       editor.view.dispatch(tr);
       if (focusEditor) editor.commands.focus();
@@ -397,6 +531,7 @@ class DocumentSearch {
       window.cancelAnimationFrame(this.scrollFrame);
       this.scrollFrame = 0;
     }
+    this.clearMathTokenHighlights();
     this.panel?.remove();
     this.panel = null;
   }
@@ -407,6 +542,7 @@ module.exports = {
   SearchHighlight,
   DocumentSearch,
   findDocumentMatches,
+  highlightMathTokensInElement,
   isWindowsOrLinux,
   isFindShortcut,
   isFindNextShortcut,

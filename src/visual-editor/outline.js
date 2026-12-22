@@ -466,27 +466,63 @@ class DocumentOutline {
       this.ensureActiveVisible(0);
       return;
     }
-    const threshold = scroller.getBoundingClientRect().top + 56;
+    if (scroller.scrollHeight > scroller.clientHeight + 8 && scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 8) {
+      const last = this.itemEls.length - 1;
+      this.setActiveIndex(last);
+      this.ensureActiveVisible(last);
+      return;
+    }
+    const scrollerRect = scroller.getBoundingClientRect();
+    const viewTop = scrollerRect.top;
+    const viewBottom = Number.isFinite(scrollerRect.bottom) ? scrollerRect.bottom : viewTop + (scroller.clientHeight || 600);
+    const contentBottom = viewTop + Math.max(scroller.scrollHeight - scroller.scrollTop, viewBottom - viewTop);
+    const topCache = new Map();
+    const readTop = idx => {
+      if (topCache.has(idx)) return topCache.get(idx);
+      const el = this.getHeadingElement(idx);
+      const val = el ? el.getBoundingClientRect().top : null;
+      topCache.set(idx, val);
+      return val;
+    };
     let lo = 0;
     let hi = this.items.length - 1;
-    let found = -1;
+    let firstIdx = -1;
     while (lo <= hi) {
       const mid = (lo + hi) >> 1;
       let probe = mid;
-      let el = this.getHeadingElement(probe);
-      while (!el && probe > lo) el = this.getHeadingElement(--probe);
-      if (!el) {
+      let top = readTop(probe);
+      while (top === null && probe > lo) top = readTop(--probe);
+      if (top === null) {
         lo = mid + 1;
         continue;
       }
-      if (el.getBoundingClientRect().top <= threshold) {
-        found = probe;
+      if (top <= viewTop) {
+        firstIdx = probe;
         lo = Math.max(mid, probe) + 1;
       } else {
         hi = probe - 1;
       }
     }
-    const matchedIndex = found + 1;
+    const windowHeadings = [];
+    for (let i = Math.max(0, firstIdx); i < this.items.length; i++) {
+      const t = readTop(i);
+      if (t === null) continue;
+      windowHeadings.push({ index: i, top: t });
+      if (t >= viewBottom) break;
+    }
+    let bestIndex = -1;
+    let bestVisible = 0;
+    for (let k = 0; k < windowHeadings.length; k++) {
+      const start = windowHeadings[k].top;
+      if (start >= viewBottom) continue;
+      const end = k + 1 < windowHeadings.length ? windowHeadings[k + 1].top : Math.max(contentBottom, start);
+      const visible = Math.max(0, Math.min(end, viewBottom) - Math.max(start, viewTop));
+      if (visible > bestVisible) {
+        bestVisible = visible;
+        bestIndex = windowHeadings[k].index;
+      }
+    }
+    const matchedIndex = bestIndex >= 0 ? bestIndex + 1 : 0;
     this.setActiveIndex(matchedIndex);
     this.ensureActiveVisible(matchedIndex);
   }
