@@ -109,4 +109,4 @@ npm test        # 合规检查与单元测试
 
 ## 许可
 
-[MIT](LICENSE)
+[MITNC-1.0](LICENSE)
