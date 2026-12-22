@@ -177,8 +177,24 @@ const app = {
     const toolbar = figure.querySelector('.fe-rich-image-toolbar');
     assert(toolbar, 'image toolbar must mount');
     const buttons = toolbar.querySelectorAll('.fe-rich-image-tool');
-    assert.equal(buttons.length, 4);
+    assert.equal(buttons.length, 5);
     assert.equal(toolbar.querySelector('[data-align="left"]').classList.contains('is-active'), true);
+
+    const captionBtn = toolbar.querySelector('button[aria-label="题注"]');
+    assert(captionBtn, 'caption toolbar button must mount');
+    captionBtn.click();
+    const captionEl = figure.querySelector('.fe-rich-image-caption');
+    const captionInput = figure.querySelector('.fe-rich-image-caption-input');
+    assert.equal(captionEl.hidden, false);
+    captionInput.value = '实测图注';
+    captionInput.dispatchEvent(new dom.window.Event('blur'));
+    assert.equal(editor.getJSON().content[0].attrs.caption, '实测图注');
+    assert.equal(figure.classList.contains('has-caption'), true);
+    captionBtn.click();
+    captionInput.value = '';
+    captionInput.dispatchEvent(new dom.window.Event('blur'));
+    assert.equal(editor.getJSON().content[0].attrs.caption, '');
+    assert.equal(captionEl.hidden, true);
 
     toolbar.querySelector('[data-align="center"]').click();
     assert.equal(editor.getJSON().content[0].attrs.sourceAlign, 'center');

@@ -255,8 +255,14 @@
   white-space: nowrap;
 }
 
+.fe-tree-row.is-kind-jbase .fe-tree-label {
+  flex: 0 0 auto;
+}
+
 .fe-tree-badge {
   flex: 0 0 auto;
+  margin-left: 2px;
+  margin-right: auto;
   padding: 1px 4px;
   border-radius: 3px;
   background: var(--background-modifier-hover);

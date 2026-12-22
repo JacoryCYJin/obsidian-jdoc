@@ -143,6 +143,11 @@ function imageExtension(app, sourcePath) {
         parseHTML: el => ['left','center','right'].includes(el.getAttribute('data-fe-image-align')) ? el.getAttribute('data-fe-image-align') : null,
         renderHTML: attrs => attrs.sourceAlign ? { 'data-fe-image-align': attrs.sourceAlign } : {},
       },
+      caption: {
+        default: '',
+        parseHTML: el => el.getAttribute('data-fe-caption') || '',
+        renderHTML: attrs => attrs.caption ? { 'data-fe-caption': attrs.caption } : {},
+      },
     }; },
     parseHTML() { return [{ tag: 'img[src][data-fe-source-id]' }, { tag: 'img[src]:not([data-fe-inline-id])' }]; },
     renderHTML({ HTMLAttributes }) { return ['img', mergeAttributes(HTMLAttributes, { 'data-fe-src': HTMLAttributes.src })]; },
@@ -159,8 +164,12 @@ function imageExtension(app, sourcePath) {
       const viewport = dom.appendChild(ownerDoc.createElement('div')); viewport.className = 'fe-rich-image-viewport';
       const img = viewport.appendChild(ownerDoc.createElement('img')); img.draggable = false;
       const missing = dom.appendChild(ownerDoc.createElement('span')); missing.className = 'fe-rich-image-missing'; missing.textContent = '图片暂时无法加载，请检查附件是否存在。'; missing.hidden = true;
+      const captionEl = dom.appendChild(ownerDoc.createElement('figcaption')); captionEl.className = 'fe-rich-image-caption'; captionEl.contentEditable = 'false'; captionEl.hidden = true;
+      const captionPrefix = captionEl.appendChild(ownerDoc.createElement('span')); captionPrefix.className = 'fe-rich-caption-prefix'; captionPrefix.setAttribute('aria-hidden', 'true');
+      const captionText = captionEl.appendChild(ownerDoc.createElement('span')); captionText.className = 'fe-rich-caption-text'; captionText.title = '点击编辑题注';
+      const captionInput = captionEl.appendChild(ownerDoc.createElement('input')); captionInput.type = 'text'; captionInput.className = 'fe-rich-image-caption-input'; captionInput.placeholder = '输入图片题注...'; captionInput.setAttribute('aria-label', '图片题注');
       const handle = dom.appendChild(ownerDoc.createElement('div')); handle.className = 'fe-rich-image-resize'; handle.contentEditable = 'false'; handle.role = 'separator'; handle.tabIndex = 0; handle.setAttribute('aria-label', '调整图片宽度');
-      let current = node, drag = null, activePreview = null, suppressPreviewUntil = 0;
+      let current = node, drag = null, activePreview = null, suppressPreviewUntil = 0, editingCaption = false;
 
       const openPreview = () => {
         const resource = img.getAttribute('src') || resolveResource(app, current.attrs.src, sourcePath);
@@ -175,14 +184,68 @@ function imageExtension(app, sourcePath) {
         editor.view.dispatch(editor.state.tr.setNodeMarkup(pos, undefined, { ...current.attrs, sourceAlign: nextAlign }));
       };
 
+      const syncCaption = () => {
+        const value = (current.attrs.caption || '').trim();
+        const has = !!value;
+        dom.classList.toggle('has-caption', has);
+        dom.dataset.hasCaption = has ? 'true' : 'false';
+        captionEl.classList.toggle('is-editing', editingCaption);
+        captionEl.hidden = !has && !editingCaption;
+        captionText.textContent = value;
+        if (ownerDoc.activeElement !== captionInput && captionInput.value !== value) captionInput.value = value;
+      };
+
+      const commitCaption = () => {
+        const next = captionInput.value.trim();
+        editingCaption = false;
+        if (next !== (current.attrs.caption || '').trim()) {
+          const pos = getPos();
+          if (typeof pos === 'number') editor.view.dispatch(editor.state.tr.setNodeMarkup(pos, undefined, { ...current.attrs, caption: next }));
+        }
+        syncCaption();
+        syncToolbar();
+      };
+
+      const openCaptionEditor = () => {
+        editingCaption = true;
+        captionInput.value = (current.attrs.caption || '').trim();
+        syncCaption();
+        syncToolbar();
+        requestAnimationFrame(() => {
+          captionInput.focus();
+          captionInput.select();
+        });
+      };
+
+      captionText.addEventListener('mousedown', event => { event.preventDefault(); event.stopPropagation(); });
+      captionText.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); openCaptionEditor(); });
+      captionInput.addEventListener('mousedown', event => event.stopPropagation());
+      captionInput.addEventListener('click', event => event.stopPropagation());
+      captionInput.addEventListener('keydown', event => {
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          captionInput.blur();
+        } else if (event.key === 'Escape') {
+          event.preventDefault();
+          captionInput.value = (current.attrs.caption || '').trim();
+          editingCaption = false;
+          captionInput.blur();
+        }
+      });
+      captionInput.addEventListener('blur', commitCaption);
+
       const makeToolBtn = (label, iconName, onClick, align = null) => {
         const btn = toolbar.appendChild(ownerDoc.createElement('button'));
         btn.type = 'button';
-        btn.className = 'fe-rich-image-tool clickable-icon';
+        btn.className = 'fe-rich-image-tool';
         btn.setAttribute('aria-label', label);
         btn.title = label;
         if (align) btn.dataset.align = align;
         setIcon(btn, iconName);
+        if (!btn.querySelector('svg') && iconName === 'captions') {
+          setIcon(btn, 'subtitles');
+          if (!btn.querySelector('svg')) setIcon(btn, 'text');
+        }
         btn.addEventListener('mousedown', event => event.preventDefault());
         btn.addEventListener('click', event => {
           event.preventDefault();
@@ -193,6 +256,7 @@ function imageExtension(app, sourcePath) {
       };
 
       makeToolBtn('预览大图', 'zoom-in', openPreview);
+      const captionBtn = makeToolBtn('题注', 'captions', openCaptionEditor);
       const alignButtons = [
         { align: 'left', btn: makeToolBtn('左对齐', 'align-left', () => setAlign(null), 'left') },
         { align: 'center', btn: makeToolBtn('居中', 'align-center', () => setAlign('center'), 'center') },
@@ -208,6 +272,9 @@ function imageExtension(app, sourcePath) {
           btn.classList.toggle('is-active', active);
           btn.setAttribute('aria-pressed', String(active));
         }
+        const hasCap = !!(current.attrs.caption || '').trim() || editingCaption;
+        captionBtn.classList.toggle('is-active', hasCap);
+        captionBtn.setAttribute('aria-pressed', String(hasCap));
       };
 
       const size = width => {
@@ -233,6 +300,7 @@ function imageExtension(app, sourcePath) {
         const resource = resolveResource(app, current.attrs.src, sourcePath);
         if (img.getAttribute('src') !== resource) img.src = resource;
         img.alt = current.attrs.alt || ''; img.title = current.attrs.title || '';
+        syncCaption();
         syncToolbar();
         size(current.attrs.width); missing.hidden = !!resource;
       };
@@ -251,7 +319,7 @@ function imageExtension(app, sourcePath) {
       handle.addEventListener('keydown', event => { if (['ArrowLeft', 'ArrowRight'].includes(event.key)) { event.preventDefault(); commit((current.attrs.width || img.getBoundingClientRect().width) + (event.key === 'ArrowLeft' ? -8 : 8)); } });
       paint();
       return { dom, update(next) { if (next.type !== current.type) return false; current = next; if (!drag) paint(); return true; }, selectNode() { dom.classList.add('is-selected'); }, deselectNode() { dom.classList.remove('is-selected'); },
-        stopEvent: event => handle.contains(event.target) || toolbar.contains(event.target) || (event.type === 'dblclick' && img.contains(event.target)),
+        stopEvent: event => handle.contains(event.target) || toolbar.contains(event.target) || captionEl.contains(event.target) || (event.type === 'dblclick' && img.contains(event.target)),
         ignoreMutation: () => true,
         destroy() { resizeObserver.disconnect(); activePreview?.close(); activePreview = null; } };
     }; },

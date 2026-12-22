@@ -508,7 +508,13 @@ class BlockControls {
   }
   menuButton(parent, label, iconName, run, className = '') {
     const button = parent.createEl('button', { cls: `fe-rich-block-menu-button clickable-icon ${className}`, attr: { type: 'button', 'aria-label': label, title: label } });
-    if (iconName) setIcon(button, iconName); else button.appendText(label);
+    if (iconName) {
+      setIcon(button, iconName);
+      if (!button.querySelector('svg') && iconName === 'captions') {
+        setIcon(button, 'subtitles');
+        if (!button.querySelector('svg')) setIcon(button, 'text');
+      }
+    } else button.appendText(label);
     button.addEventListener('mousedown', event => event.preventDefault()); button.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); run(); }); return button;
   }
   openMenu(anchor = this.handle) {
@@ -573,6 +579,12 @@ class BlockControls {
         distributeColumnWidths(this.editor, targetPos, targetEl);
       });
       eq.appendText('均分列宽');
+      const capBtn = this.menuButton(settings, '表格题注', 'captions', () => {
+        const targetPos = this.target?.pos;
+        this.closeMenu();
+        this.surface.tableInteractions?.focusTableCaption(targetPos);
+      });
+      capBtn.appendText(tableNode?.attrs?.sourceCaption ? '编辑表格题注' : '添加表格题注');
     } else {
       const alignment = this.menuButton(actions, '对齐方式', 'align-left', () => submenu.classList.toggle('is-open'));
       alignment.appendText('对齐方式');
